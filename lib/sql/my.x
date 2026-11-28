@@ -216,8 +216,8 @@
 ; The nonce's length when the handshake does not give one
 (def %my-nonce-length 20)
 
-; The server's handshake: (PLUGIN NONCE TLS), TLS whether the server takes
-; it.  The nonce is in two parts, eight bytes after the thread's number and
+; The server's handshake: (PLUGIN NONCE TLS THREAD), TLS whether the
+; server takes it and THREAD the session's number, which KILL QUERY names.  The nonce is in two parts, eight bytes after the thread's number and
 ; the rest after ten bytes reserved, its whole length one less than the
 ; byte before those says.  The low half of the server's capabilities is
 ; nine bytes past the thread's number.
@@ -232,7 +232,8 @@
           (list (first (%my-cstring payload (+ at 31 (if (> (- given 8) 13) (- given 8) 13))))
                 (Bytes join (Bytes sub payload (+ at 4) 8)
                             (Bytes sub payload (+ at 31) (- n 8)))
-                (not (= (& (%my-uint payload (+ at 13) 2) %my-ssl) 0))))))))
+                (not (= (& (%my-uint payload (+ at 13) 2) %my-ssl) 0))
+                (%my-uint payload at 4)))))))
 
 ; What every answer to the handshake opens with: the capabilities, the
 ; most a packet may hold, the character set, and 23 bytes reserved.  Alone
@@ -305,7 +306,9 @@
 
 ; A session on LINK: the handshake, TLS when TLS, a list of a mode and the
 ; server's name, asks for it and the server has it, the handshake's
-; answer, and the server's OK.  DATABASE may be nil.  Answers LINK.
+; answer, and the server's OK.  DATABASE may be nil.  Answers the
+; session's thread number, which KILL QUERY on another session stops the
+; statement this one is running with.
 (def my-start
   (fn (_ link user password database . tls)
     (let ((hello (%my-packet link)))
@@ -319,7 +322,7 @@
                           (my-auth (first shake) password (List second shake))
                           secure))
           (%my-signed-in link password)
-          link)))))
+          (List ref 3 shake))))))
 
 ; --- queries -----------------------------------------------------------------
 

@@ -11,6 +11,12 @@
 ; the clear.  A protocol that has asked its server for TLS, in its own
 ; way, calls secure!, and the same link then carries TLS 1.3 (x/net/tls13:
 ; X25519 and ChaCha20-Poly1305).
+;
+; A link that knows how to ask its server to stop a statement has an
+; interrupt.  While watch runs a statement, ctrl-c is caught rather than
+; stopping the program: a read waiting for the server is interrupted, the
+; interrupt is called, and the read goes on, so the server's answer to the
+; cancelled statement, its error, is read as any other.
 
 (module sql/link)
 (import x/type/list)
@@ -20,6 +26,9 @@
 (import x/type/dict)
 (import x/sys/socket)
 (import x/net/tls13)
+(import x/sys/posix)
+(import x/type/err)
+(import x/type/assoc)
 
 (def-class SqlLink ()
   (doc send "A function of a region: every byte of it goes to the server")
@@ -28,6 +37,7 @@
   (doc shut "A function of nothing that closes the stream, or nil")
   (doc (held (Bytes of "")) "The bytes received and not yet taken")
   (doc (secure #f) "Whether the stream is encrypted")
+  (doc (interrupt ()) "A function of nothing that asks the server to stop the statement it is running, or nil")
 
   ; The next N bytes from the server, as a region
   (method take (self n)
@@ -35,7 +45,7 @@
       (let ((held (self held)))
         (set-field! (lit held) (Bytes sub held n (- (Bytes length held) n)))
         (Bytes sub held 0 n))
-      (let ((run ((self recv))))
+      (let ((run (%sql-link-run self)))
         (when (null? run)
           (error "Connection Error: the server closed the connection"))
         (set-field! (lit held)
@@ -57,10 +67,49 @@
       (set-field! (lit secure) #t)
       ()))
 
+  ; INTERRUPT, a function of nothing, is what ctrl-c calls during watch
+  (method interrupt! (self interrupt)
+    (set-field! (lit interrupt) interrupt)
+    ())
+
+  ; What THUNK, a function of nothing, answers, run with ctrl-c caught when
+  ; the link has an interrupt.  The engine's own ctrl-c is put back after,
+  ; and whatever THUNK raised is raised again.
+  (method watch (self thunk)
+    (if (or (null? (self interrupt)) (not (= (Sys catch-signal (Sys sigint)) 0)))
+      (thunk)
+      (do (Sys take-signal (Sys sigint))
+          (let ((tried (guard (e (pair (lit failed) (Str8 str e)))
+                         (pair (lit ran) (thunk)))))
+            (sigint-install)
+            (if (eq? (first tried) (lit ran)) (rest tried) (error (rest tried)))))))
+
   ; The stream closed, where it can be
   (method close! (self)
     (unless (null? (self shut)) (guard (_ ()) ((self shut))))
     ()))
+
+; Whether E is a read interrupted by a signal: EINTR, 4 on Darwin and
+; Linux alike
+(def %sql-eintr 4)
+(def %sql-interrupted?
+  (fn (_ e)
+    (and (Err err? e) (e label? (lit io))
+         (eq? (Assoc get (lit errno) (e data)) %sql-eintr))))
+
+; LINK's next bytes from the server.  A ctrl-c caught since the last read
+; calls the interrupt first; one that interrupts a waiting read calls it
+; and reads again.  The interrupt failing, as when the server cannot be
+; reached a second time, leaves the read to go on.
+(def %sql-link-run
+  (fn (self link)
+    (when (and (not (null? (link interrupt))) (Sys take-signal (Sys sigint)))
+      (guard (_ ()) ((link interrupt))))
+    (let ((tried (guard (e (pair (lit failed) e)) (pair (lit read) ((link recv))))))
+      (match
+        ((eq? (first tried) (lit read)) (rest tried))
+        ((%sql-interrupted? (rest tried)) (self link))
+        (#t (error (Str8 str (rest tried))))))))
 
 ; A region's bytes as a string.  For text: a NUL among them ends it.
 (def sql-link-text (fn (_ region) (first (Bytes copy region))))

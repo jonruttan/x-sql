@@ -225,6 +225,7 @@
 (def %pg-type-password 112)       ; p
 (def %pg-type-query 81)           ; Q
 (def %pg-type-terminate 88)       ; X
+(def %pg-type-key 75)             ; K
 
 ; The next message that is not a notice or a parameter; an error is raised
 (def %pg-expect
@@ -303,6 +304,7 @@
 ; SSLRequest carries in a protocol version's place
 (def %pg-protocol 196608)
 (def %pg-ssl-request 80877103)
+(def %pg-cancel-request 80877102)
 
 ; The server's one-byte answers to an SSLRequest: S, it will; N, it will
 ; not
@@ -328,9 +330,22 @@
               (error "Connection Error: the server does not take TLS, and sslmode asks for it"))
             (#t (error "Protocol Error: the server's answer to an SSLRequest is not one"))))))))
 
+; The server's messages up to ReadyForQuery, after authentication: the
+; BackendKeyData among them, the key that cancels this session's
+; statements, or nil when the server sent none
+(def %pg-ready
+  (fn (self link key)
+    (let ((m (%pg-message link)))
+      (match
+        ((= (first m) %pg-type-error) (error (%pg-report (rest m))))
+        ((= (first m) %pg-type-ready) key)
+        ((= (first m) %pg-type-key) (self link (Bytes copy (rest m))))
+        (#t (self link key))))))
+
 ; A session on LINK: TLS when TLS, a list of a mode and the server's name,
 ; asks for it; the startup message; authentication; and the server's
-; messages up to its first ReadyForQuery.  Answers LINK.
+; messages up to its first ReadyForQuery.  Answers the session's key, for
+; pg-cancel, or nil.
 (def pg-start
   (fn (_ link user password database . tls)
     (unless (null? tls) (%pg-secure link (first tls) (List second tls)))
@@ -343,8 +358,20 @@
       (Bytes put w (Bytes written body))
       ((link send) (Bytes written w))
       (%pg-authenticate link user password)
-      (%pg-expect link)
-      link)))
+      (%pg-ready link ()))))
+
+; The statement running in the session KEY is pg-start's key for asked to
+; stop, on LINK, a new connection to the same server: a CancelRequest, its
+; length, the request's code and the key, and nothing more.  The server
+; answers the cancelled statement with an error, and closes LINK.
+(def pg-cancel
+  (fn (_ link key)
+    (let ((w (Bytes writer)))
+      (Bytes put-u32 w (+ 8 (Bytes length key)))
+      (Bytes put-u32 w %pg-cancel-request)
+      (Bytes put w key)
+      ((link send) (Bytes written w))
+      (link close!))))
 
 ; --- queries -----------------------------------------------------------------
 
@@ -441,5 +468,5 @@
       (if (null? row) #f (List third row)))))
 
 (provide sql/pg
-  pg-start pg-query pg-finish pg-md5-password
+  pg-start pg-cancel pg-query pg-finish pg-md5-password
   pg-scram-bare pg-scram-final pg-type-name pg-type-number?)

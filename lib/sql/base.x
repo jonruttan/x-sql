@@ -16,7 +16,7 @@
 (import sql/render sql-render sql-render-table sql-one-line-rows)
 (import x/type/class)
 (import sql/link sql-socket-link sql-link-text)
-(import sql/pg pg-start pg-query pg-finish pg-type-name pg-type-number?)
+(import sql/pg pg-start pg-cancel pg-query pg-finish pg-type-name pg-type-number?)
 (import sql/my my-start my-query my-finish)
 (import sql/number sql-decimal-read)
 (import x/repl/term)
@@ -185,29 +185,38 @@
 
 ; A session with a kind of server: a static method named for the URL's
 ; scheme, taking a link and the address, and answering (RUN FINISH SECURE
-; ROWS TABLES COLUMNS NAMES): a function of a text that answers its results
-; as text, a function of nothing that ends the session, whether the session
-; is encrypted, a function of a text that answers the rows of its first
-; result, and the three questions of the server's catalogue
+; ROWS TABLES COLUMNS NAMES CANCEL): a function of a text that answers its
+; results as text, a function of nothing that ends the session, whether
+; the session is encrypted, a function of a text that answers the rows of
+; its first result, the three questions of the server's catalogue, and a
+; function of a new link to the server that asks it to stop the statement
+; the session is running
 (def-class SqlServer ()
   (static
     (method postgres (self link at)
-      (pg-start link (first at) (List second at) (List ref 4 at)
-                (List ref 6 at) (List third at))
-      (list (fn (_ text) (sql-remote-text (sql-pg-results (pg-query link text))))
-            (fn (_) (pg-finish link) (link close!))
-            (link secure)
-            (fn (_ text) (%sql-result-rows (pg-query link text) 2))
-            %sql-pg-tables %sql-pg-columns %sql-pg-names))
+      (let ((key (pg-start link (first at) (List second at) (List ref 4 at)
+                           (List ref 6 at) (List third at))))
+        (list (fn (_ text) (sql-remote-text (sql-pg-results (pg-query link text))))
+              (fn (_) (pg-finish link) (link close!))
+              (link secure)
+              (fn (_ text) (%sql-result-rows (pg-query link text) 2))
+              %sql-pg-tables %sql-pg-columns %sql-pg-names
+              (fn (_ other) (if (null? key) (other close!) (pg-cancel other key))))))
     (method postgresql (self link at) (SqlServer postgres link at))
     (method mysql (self link at)
-      (my-start link (first at) (List second at) (List ref 4 at)
-                (List ref 6 at) (List third at))
-      (list (fn (_ text) (sql-remote-text (my-query link text)))
-            (fn (_) (my-finish link) (link close!))
-            (link secure)
-            (fn (_ text) (%sql-result-rows (my-query link text) 3))
-            %sql-my-tables %sql-my-columns %sql-my-names))
+      (let ((thread (my-start link (first at) (List second at) (List ref 4 at)
+                              (List ref 6 at) (List third at))))
+        (list (fn (_ text) (sql-remote-text (my-query link text)))
+              (fn (_) (my-finish link) (link close!))
+              (link secure)
+              (fn (_ text) (%sql-result-rows (my-query link text) 3))
+              %sql-my-tables %sql-my-columns %sql-my-names
+              (fn (_ other)
+                (my-start other (first at) (List second at) (List ref 4 at)
+                          (List ref 6 at) (List third at))
+                (my-query other (Str8 str "KILL QUERY " thread))
+                (my-finish other)
+                (other close!)))))
     (method mariadb (self link at) (SqlServer mysql link at))))
 
 (def sql-disconnect!
@@ -233,7 +242,9 @@
 ; database at the host, or the host alone.  With RELINK and ASK, a server
 ; that wants a password when AT has none is asked again once: LINK is
 ; closed, ASK, a function of AT, answers the password or nil for none, and
-; RELINK, a function of nothing, a new link to the server.
+; RELINK, a function of nothing, a new link to the server.  With RELINK,
+; ctrl-c while a statement runs asks the server, on a new link, to stop
+; it, and the statement ends with the server's error.
 (def sql-session!
   (fn (self kind link at . again)
     (sql-disconnect!)
@@ -242,7 +253,10 @@
                          ((class-static-ref SqlServer (Str8 ->sym kind)) SqlServer link at)))))
       (if (eq? (first tried) (lit started))
         (let ((session (rest tried)))
-          (%sql-session set! (lit run) (first session))
+          (unless (null? again)
+            (link interrupt! (fn (_) ((List ref 7 session) ((first again))))))
+          (%sql-session set! (lit run)
+            (fn (_ text) (link watch (fn (_) ((first session) text)))))
           (%sql-session set! (lit finish) (List second session))
           (%sql-session set! (lit secure) (List third session))
           (%sql-session set! (lit rows) (List ref 3 session))
