@@ -272,6 +272,8 @@
             "types, its errors.  .tables, .schema and Tab's tables and"
             "columns are the server's too: the tables a bare name reaches,"
             "and their columns in the server's own words for their types."
+            "ctrl-c while a statement runs asks the server to stop it, and"
+            "the statement ends with the server's error; the session stays."
             "?sslmode= after the URL says what to ask of TLS: prefer, TLS when"
             "the server has it, which is what is asked when nothing is said;"
             "require, TLS or no connection; verify-full, that with the"

@@ -199,7 +199,11 @@ What is built:
   sends statements to a server and shows what it answers in the same
   box, headed by the server's own names for its types; an error, a
   notice and what a statement did are in the server's client's words.
-  `.disconnect` comes back to the engine here.
+  `.disconnect` comes back to the engine here. A password the server
+  wants and was not given is asked for at the terminal, unechoed.
+  ctrl-c while a statement runs asks the server, on a connection of its
+  own, to stop it: the statement ends with the server's error and the
+  session goes on.
   - `postgres://user:password@host:port/database`: PostgreSQL's wire
     protocol (`lib/sql/pg.x`), the simple query, with sign-in by trust, a
     password in the clear, MD5 and SCRAM-SHA-256.
@@ -226,7 +230,7 @@ In this order:
 1. DuckDB's friendlier forms: a CSV's quote, escape and comment marks;
    Parquet.
 2. The servers the rest of the way: a certificate authority of one's own for
-   `verify-full`; a query cancelled with ctrl-c.
+   `verify-full`.
 
 ## Tests
 
