@@ -62,7 +62,8 @@
 (def sql-file-functions
   (list (list "read_csv" "csv") (list "read_csv_auto" "csv")
         (list "read_json" "json") (list "read_json_auto" "json")
-        (list "read_ndjson" "json")))
+        (list "read_ndjson" "json")
+        (list "read_parquet" "parquet") (list "parquet_scan" "parquet")))
 
 ; The reserved words that are values
 (def sql-constants (list "TRUE" "FALSE" "NULL"))

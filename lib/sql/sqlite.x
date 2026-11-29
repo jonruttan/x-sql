@@ -42,6 +42,7 @@
 (import x/core/doors char->int int& int+ int- int* int/ int< int= str-make str-byte-ref)
 (import sql/words sql-lower)
 (import sql/lex sql-lex)
+(import sql/number sql-double-bytes sql-double-finite?)
 (import sql/eval sql-cast sql-value-text sql-text-blob sql-bytes-blob)
 
 ; --- bytes -------------------------------------------------------------------
@@ -76,7 +77,6 @@
 
 ; Two to the powers the fields of a number are read with
 (def %sq-2^32 (%sq-two-to 32))
-(def %sq-2^48 (%sq-two-to 48))
 (def %sq-2^63 (%sq-two-to 63))
 (def %sq-2^64 (%sq-two-to 64))
 
@@ -135,45 +135,14 @@
 
 ; --- a double from its bytes -------------------------------------------------
 
-; The most a double is scaled by in one step, as sql/number has it
-(def %sq-step 500)
-(def %sq-float-two (Float from 2))
-
-; X times 2^K, in steps a double can hold
-(def %sq-scaled
-  (fn (self x k)
-    (match
-      ((> k %sq-step)
-        (self (* x (Float pow %sq-float-two (Float from %sq-step))) (- k %sq-step)))
-      ((< k (- 0 %sq-step))
-        (self (/ x (Float pow %sq-float-two (Float from %sq-step))) (+ k %sq-step)))
-      ((>= k 0) (* x (Float pow %sq-float-two (Float from k))))
-      (#t (/ x (Float pow %sq-float-two (Float from (- 0 k))))))))
-
-; The fields of a double: how many bits its fraction has, the exponent
-; field of every bit set, and what is taken from the field for the power
-(def %sq-fraction-bits 52)
-(def %sq-exponent-top 2047)
-(def %sq-exponent-bias 1023)
-
-; The double whose eight bytes are BYTES, the first the highest: a sign,
-; an exponent field of eleven bits and a fraction of fifty-two, of which
-; the first two bytes hold four.  The field of every bit set, an infinity
-; or no number, is refused; a file's REAL is never one.
+; The double whose eight bytes are BYTES, the first the highest.  An
+; infinity or no number is refused; a file's REAL is never one.
 (def %sq-double
   (fn (_ bytes)
-    (let ((top (%sq-list-uint (List take 2 bytes))))
-      (let ((sign (int< 32767 top))
-            (field (int& (int/ top 16) %sq-exponent-top))
-            (fraction (int+ (int* (int& top 15) %sq-2^48) (%sq-list-uint (List drop 2 bytes)))))
-        (when (int= field %sq-exponent-top)
-          (error "Invalid Input Error: a REAL of the SQLite file is not a number"))
-        (let ((x (if (int= field 0)
-                   (%sq-scaled (Float from fraction)
-                               (- 1 %sq-exponent-bias %sq-fraction-bits))
-                   (%sq-scaled (Float from (int+ fraction (int* 16 %sq-2^48)))
-                               (- field %sq-exponent-bias %sq-fraction-bits)))))
-          (if sign (- (Float from 0) x) x))))))
+    (let ((x (sql-double-bytes bytes)))
+      (unless (sql-double-finite? x)
+        (error "Invalid Input Error: a REAL of the SQLite file is not a number"))
+      x)))
 
 ; --- the file ----------------------------------------------------------------
 

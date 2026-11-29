@@ -122,10 +122,13 @@
       (list "SELECT a, (SELECT count(*) FROM u WHERE u.a > t.a) FROM t;"
             "WITH big AS (SELECT * FROM t WHERE a > 1) SELECT count(*) FROM big;"
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9) FROM n;"))
-    (list "files" "CSV and JSON files as tables, and tables as files."
+    (list "files" "CSV, JSON and Parquet files as tables, and tables as files."
       (list "FROM 'people.csv'               a file's name is a table"
             "FROM 'people.json'              an array of objects, or an object a line"
-            "read_csv('file')  read_json('file')    the same, whatever the name ends in"
+            "FROM 'people.parquet'           a Parquet file of flat columns, its pages"
+            "                                plain or gzip, in the types the file says"
+            "read_csv('file')  read_json('file')  read_parquet('file')"
+            "                                the same, whatever the name ends in"
             "read_csv('file', delim = ';')   the separator said; found when not: , ; tab |"
             "  header = false, skip = 2, nullstr = 'NA', names = ['a', 'b'],"
             "  types = {'a': 'DOUBLE'}, columns = {...}, all_varchar = true"
@@ -148,7 +151,7 @@
             "NULL.  An array in a JSON file is a list and an object a struct;"
             "COPY writes them back as those.  A file's columns are qualified by its name without its"
             "ending, or by an alias.  A name ending .json, .ndjson or .jsonl is"
-            "JSON, any other CSV, with commas.")
+            "JSON, one ending .parquet Parquet, any other CSV, with commas.")
       (list "SELECT name, score FROM 'people.csv' WHERE active ORDER BY score DESC;"
             "COPY (SELECT * FROM t WHERE a > 1) TO 'out.json';"))
     (list "drop" "A table gone."
@@ -667,6 +670,9 @@
     (list "read_json" "read_json('file')"
           "a JSON file as a table, whatever its name ends in"
           "files" (list "read_json_auto" "read_ndjson"))
+    (list "read_parquet" "read_parquet('file')"
+          "a Parquet file as a table, whatever its name ends in"
+          "files" (list "parquet_scan"))
     (list "sqlite_scan" "sqlite_scan('file', 'table')"
           "a table of a SQLite database file"
           "files" (list))))

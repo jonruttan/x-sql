@@ -339,8 +339,57 @@
           (if (= scale 0) ""
             (Str8 append "." (%sql-zeros (- scale (Str8 length part))) part)))))))
 
+; --- a double from its bytes -------------------------------------------------
+
+; BYTES, a list, as one whole number, the first the highest
+(def %sql-bytes-uint
+  (fn (_ bytes) (List fold (fn (_ acc b) (+ (* acc 256) b)) 0 bytes)))
+
+; The powers of two a double's and a single's fields are found with
+(def %sql-2^23 (%sql-pow2 23))
+(def %sql-2^31 (%sql-pow2 31))
+(def %sql-2^52 (%sql-pow2 52))
+(def %sql-2^63 (%sql-pow2 63))
+
+; The number a binary float of FRACTION-BITS, ONE their 2^FRACTION-BITS,
+; and an exponent of BIAS has for its SIGN, its exponent FIELD and its
+; FRACTION, as a double.  The field of every bit set, TOP, is an infinity
+; when the fraction is zero and no number otherwise.
+(def %sql-binary-float
+  (fn (_ sign field fraction fraction-bits one top bias)
+    (let ((zero (Float from 0)))
+      (let ((x (match
+                 ((and (= field top) (= fraction 0)) (/ (Float from 1) zero))
+                 ((= field top) (/ zero zero))
+                 ((= field 0)
+                   (%sql-scale2 (Float from fraction) (- 1 bias fraction-bits)))
+                 (#t (%sql-scale2 (Float from (+ fraction one))
+                                  (- field bias fraction-bits))))))
+        (if sign (- zero x) x)))))
+
+; The double whose eight bytes are BYTES, a list, the first the highest:
+; a sign, an exponent field of eleven bits and a fraction of fifty-two
+(def sql-double-bytes
+  (fn (_ bytes)
+    (let ((n (%sql-bytes-uint bytes)))
+      (%sql-binary-float (>= n %sql-2^63)
+                         (Num remainder (Num quotient n %sql-2^52) 2048)
+                         (Num remainder n %sql-2^52)
+                         52 %sql-2^52 2047 1023))))
+
+; The single, as a double, whose four bytes are BYTES, a list, the first
+; the highest: a sign, an exponent field of eight bits and a fraction of
+; twenty-three
+(def sql-single-bytes
+  (fn (_ bytes)
+    (let ((n (%sql-bytes-uint bytes)))
+      (%sql-binary-float (>= n %sql-2^31)
+                         (Num remainder (Num quotient n %sql-2^23) 256)
+                         (Num remainder n %sql-2^23)
+                         23 %sql-2^23 255 127))))
+
 (provide sql/number
   sql-pow10 sql-double-digits sql-double-text sql-double-of sql-real-text
-  sql-real-of
+  sql-real-of sql-double-bytes sql-single-bytes
   sql-double-scaled sql-double-integer sql-double-finite?
   sql-decimal-read sql-rescale sql-decimal-text)

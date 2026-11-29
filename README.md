@@ -140,7 +140,12 @@ What is built:
   separator is found, a comma, a semicolon, a tab or a bar. `read_csv`
   and `read_json`; `read_csv` takes `delim` (or `sep`), `header`,
   `skip`, `nullstr`, `names`, `columns`, `types` and `all_varchar`, as
-  `read_csv('f.csv', delim = ';', header = false)`. `ATTACH 'file.db' AS shop` names a SQLite database file, whose
+  `read_csv('f.csv', delim = ';', header = false)`. `FROM
+  'people.parquet'` and `read_parquet`: a Parquet file of flat columns
+  (`lib/sql/parquet.x`), its pages plain or dictionary encoded, as they
+  are or in gzip, its columns in DuckDB's types for what the file says
+  they are; a nested column, another compression and another encoding
+  are refused by name. `ATTACH 'file.db' AS shop` names a SQLite database file, whose
   tables are then `shop.customers`, in `.tables` and `.schema` too, until
   `DETACH shop`; `sqlite_scan('file.db', 'table')` is one table of such
   a file with nothing attached. A session opened on a file, by `x -l sql --
@@ -227,8 +232,9 @@ answered differently.
 
 In this order:
 
-1. DuckDB's friendlier forms: a CSV's quote, escape and comment marks;
-   Parquet.
+1. DuckDB's friendlier forms: a CSV's quote, escape and comment marks; a
+   Parquet file's Snappy and Zstandard pages, its nested columns and its
+   delta encodings.
 2. The servers the rest of the way: a certificate authority of one's own for
    `verify-full`.
 
