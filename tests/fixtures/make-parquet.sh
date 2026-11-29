@@ -1,0 +1,45 @@
+#!/bin/sh
+# # x-sql -- SQL on x-lang
+#
+# ## tests/fixtures/make-parquet.sh -- the Parquet files the specs read
+#
+# @description Writes the Parquet files under tests/fixtures with the
+#   duckdb tool.  The files are kept in the repository; this is how they
+#   were made, and how to make them again when a case needs more in them.
+# @author [Jon Ruttan](jonruttan@gmail.com)
+# @copyright 2026 Jon Ruttan
+# @license MIT No Attribution (MIT-0)
+#
+# Usage: sh tests/fixtures/make-parquet.sh
+#
+# What is in them, and why:
+#   types.parquet         a column of every type read, a row of NULLs,
+#                         pages as they are
+#   types-gzip.parquet    the same table, its pages in gzip
+#   types-snappy.parquet  the same table in Snappy, which is refused by name
+#   many.parquet          a dictionary page and the numbers of its values,
+#                         a column that holds no NULL, a FLOAT
+#   groups.parquet        three row groups
+
+set -eu
+cd "$(dirname "$0")"
+rm -f types.parquet types-gzip.parquet types-snappy.parquet many.parquet groups.parquet
+
+duckdb -no-agent <<'SQL'
+CREATE TABLE t AS SELECT * FROM (VALUES
+ (1, 10::BIGINT, 3::SMALLINT, 1::TINYINT, 1.5::DOUBLE, 2.25::REAL, true, 'ann', DATE '2024-01-02', TIMESTAMP '2024-01-02 03:04:05.123456', 12.34::DECIMAL(10,2), '\x00\x01'::BLOB),
+ (2, -20, -4, -2, -0.125, 0.5, false, 'bob', DATE '1969-12-31', TIMESTAMP '1970-01-01 00:00:00', -0.05, 'ab'::BLOB),
+ (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+ (4, 9223372036854775807, 32767, 127, 1e300, -1e10, true, 'ann', DATE '2000-02-29', TIMESTAMP '2099-12-31 23:59:59', 99999999.99, ''::BLOB)
+) v(i, b, s, ti, d, r, ok, name, day, stamp, price, raw);
+COPY t TO 'types.parquet' (FORMAT parquet, COMPRESSION uncompressed);
+COPY t TO 'types-gzip.parquet' (FORMAT parquet, COMPRESSION gzip);
+COPY t TO 'types-snappy.parquet' (FORMAT parquet, COMPRESSION snappy);
+
+CREATE TABLE m (n INTEGER NOT NULL, colour VARCHAR NOT NULL, w FLOAT, flag BOOLEAN NOT NULL);
+INSERT INTO m SELECT x, ['red','green','blue'][1 + x % 3], CASE WHEN x % 5 = 0 THEN NULL ELSE (x / 4)::FLOAT END, x % 2 = 0 FROM range(0, 40) r(x);
+COPY m TO 'many.parquet' (FORMAT parquet, COMPRESSION uncompressed);
+
+COPY (SELECT x::INTEGER AS n, (x % 7)::SMALLINT AS k FROM range(0, 4100) r(x))
+  TO 'groups.parquet' (FORMAT parquet, COMPRESSION gzip, ROW_GROUP_SIZE 2048);
+SQL

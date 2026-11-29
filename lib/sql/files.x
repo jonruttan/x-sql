@@ -1,6 +1,6 @@
 ; # x-sql -- SQL on x-lang
 ;
-; ## lib/sql/files.x -- a CSV or JSON file as a table, and a table as a file
+; ## lib/sql/files.x -- a CSV, JSON or Parquet file as a table, and a table as a file
 ;
 ; @author [Jon Ruttan](jonruttan@gmail.com)
 ; @copyright 2026 Jon Ruttan
@@ -20,7 +20,8 @@
 ; are in the order the file first has them.
 ;
 ; A format is a static method named for it, of SqlFormat to read and of
-; SqlWriter to write.
+; SqlWriter to write.  A Parquet file is not text and is sql/parquet's to
+; read.
 
 (module sql/files)
 (import x/type/list)
@@ -36,6 +37,7 @@
 (import sql/lex sql-lex)
 (import sql/eval sql-cast sql-value-text sql-null? sql-numeric-type?)
 (import sql/parse sql-type-read)
+(import sql/parquet sql-parquet-read)
 
 ; --- what a text is ----------------------------------------------------------
 
@@ -575,8 +577,10 @@
             (list names (List map first columns)
                   (%sql-as-rows (List map rest columns)))))))))
 
-; The endings of a file's name that say it is JSON; any other file is CSV
+; The endings of a file's name that say it is JSON, and the one that says
+; it is Parquet; any other file is CSV
 (def %sql-json-endings (list ".json" ".ndjson" ".jsonl"))
+(def %sql-parquet-ending ".parquet")
 
 ; The format NAME names, or the one PATH's ending does when NAME is nil
 (def sql-file-format
@@ -585,6 +589,7 @@
       ((not (null? name)) (Str8 ->sym (Str8 downcase name)))
       ((List any? (fn (_ ending) (Str8 ends? ending (Str8 downcase path))) %sql-json-endings)
         (lit json))
+      ((Str8 ends? %sql-parquet-ending (Str8 downcase path)) (lit parquet))
       (#t (lit csv)))))
 
 (def %sql-format
@@ -600,8 +605,9 @@
   (fn (_ path format options)
     (unless (File exists? path)
       (error (Str8 append "IO Error: No files found that match the pattern \"" path "\"")))
-    ((%sql-format SqlFormat (sql-file-format path format)) SqlFormat (File read-all path)
-                                                           options)))
+    (let ((format (sql-file-format path format)))
+      (if (eq? format (lit parquet)) (sql-parquet-read path options)
+        ((%sql-format SqlFormat format) SqlFormat (File read-all path) options)))))
 
 ; A file's name without its directories and its ending: how its columns
 ; are qualified when it has no alias
