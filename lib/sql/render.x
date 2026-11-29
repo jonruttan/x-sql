@@ -31,17 +31,6 @@
 
 (def %sql-spaces (fn (_ n) (Str8 repeat n " ")))
 
-; TEXT in W cells: centred, to the right, or to the left
-(def %sql-centre
-  (fn (_ w text)
-    (let ((room (- w (Width text text))))
-      (let ((left (Num quotient room 2)))
-        (Str8 append (%sql-spaces left) text (%sql-spaces (- room left)))))))
-(def %sql-right
-  (fn (_ w text) (Str8 append (%sql-spaces (- w (Width text text))) text)))
-(def %sql-left
-  (fn (_ w text) (Str8 append text (%sql-spaces (- w (Width text text))))))
-
 ; A rule: LEFT, a run of dashes a column, MID between two, RIGHT
 ; With colour off a text is itself, and wrapping it is not asked for
 (def %sql-dim
@@ -242,8 +231,8 @@
              (codes (%sql-codes classes)))
       (Str8 append
         (%sql-rule "┌" "┬" "┐" widths)
-        (%sql-line (List map (fn (_ w name) (%sql-bold (%sql-centre w name))) widths names))
-        (%sql-line (List map (fn (_ w heading) (%sql-dim (%sql-centre w heading))) widths headings))
+        (%sql-line (List map (fn (_ w name) (%sql-bold (Width pad name w (lit centre)))) widths names))
+        (%sql-line (List map (fn (_ w heading) (%sql-dim (Width pad heading w (lit centre)))) widths headings))
         (if (null? rows) "" (%sql-rule "├" "┼" "┤" widths))
         (Str8 join ""
           (List map
@@ -251,7 +240,7 @@
               (%sql-line
                 (List map
                   (fn (_ w right code cell)
-                    (let ((text ((if right %sql-right %sql-left) w (first cell))))
+                    (let ((text (Width pad (first cell) w (if right (lit right) (lit left)))))
                       (match
                         ((rest cell) (%sql-dim text))
                         ((null? code) text)
