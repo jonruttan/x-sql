@@ -132,6 +132,98 @@ Expected output is DuckDB 2.0.1's own, taken from `duckdb -no-agent -c`, unless 
 └─────────┴──────────────┘
 ```
 
+## parquet encodings
+
+Pages of the second kind, as DuckDB writes them with `PARQUET_VERSION V2`.
+
+### whole numbers written as their differences, some wider than a machine's
+
+```x
+(sql-files "SELECT n, big, edge, down, m FROM '{F}v2.parquet' WHERE n < 4 OR n > 296 ORDER BY n")
+```
+---
+```output
+┌───────┬───────────┬──────────────────────┬───────┬───────┐
+│   n   │    big    │         edge         │ down  │   m   │
+│ int32 │   int64   │        int64         │ int32 │ int64 │
+├───────┼───────────┼──────────────────────┼───────┼───────┤
+│     0 │         0 │ -4611686018427387904 │   100 │  NULL │
+│     1 │   1000003 │  2252688008889208728 │    93 │   -99 │
+│     2 │   2000006 │ -3581292336468598487 │    86 │   -98 │
+│     3 │   3000009 │   545784124188128413 │    79 │   -97 │
+│   297 │ 297000891 │  1145095716193948932 │ -1979 │  NULL │
+│   298 │ 298000894 │  2467412672657972445 │ -1986 │   198 │
+│   299 │ 299000897 │ -4519151913590798189 │ -1993 │   199 │
+└───────┴───────────┴──────────────────────┴───────┴───────┘
+```
+
+### every difference is read
+
+```x
+(sql-files "SELECT count(*), sum(n), sum(big), sum(edge), sum(down), count(m), sum(m) FROM '{F}v2.parquet'")
+```
+---
+```output
+┌──────────────┬────────┬─────────────┬──────────────────────┬───────────┬──────────┬────────┐
+│ count_star() │ sum(n) │  sum(big)   │      sum(edge)       │ sum(down) │ count(m) │ sum(m) │
+│    int64     │ int128 │   int128    │        int128        │  int128   │  int64   │ int128 │
+├──────────────┼────────┼─────────────┼──────────────────────┼───────────┼──────────┼────────┤
+│          300 │  44850 │ 44850134550 │ 23021717920255072013 │   -283950 │      272 │  13492 │
+└──────────────┴────────┴─────────────┴──────────────────────┴───────────┴──────────┴────────┘
+```
+
+### texts written as their lengths and their bytes
+
+```x
+(sql-files "SELECT uniq FROM '{F}v2.parquet' WHERE n IN (0, 9, 10, 299) ORDER BY n")
+```
+---
+```output
+┌─────────┐
+│  uniq   │
+│ varchar │
+├─────────┤
+│ k0      │
+│ k9      │
+│ k10     │
+│ k299    │
+└─────────┘
+```
+
+### floats with their bytes split into streams, a NULL among them
+
+```x
+(sql-files "SELECT n, f, g FROM '{F}v2.parquet' WHERE n < 3 OR n = 9 OR n = 299 ORDER BY n")
+```
+---
+```output
+┌───────┬────────┬───────┐
+│   n   │   f    │   g   │
+│ int32 │ double │ float │
+├───────┼────────┼───────┤
+│     0 │   NULL │   0.0 │
+│     1 │  0.125 │  0.25 │
+│     2 │   0.25 │   0.5 │
+│     9 │   NULL │  2.25 │
+│   299 │ 37.375 │ 74.75 │
+└───────┴────────┴───────┘
+```
+
+### every float is read
+
+```x
+(sql-files "SELECT count(f), sum(f), sum(g) FROM '{F}v2.parquet'")
+```
+---
+```output
+┌──────────┬──────────┬─────────┐
+│ count(f) │  sum(f)  │ sum(g)  │
+│  int64   │  double  │ double  │
+├──────────┼──────────┼─────────┤
+│      266 │ 4975.125 │ 11212.5 │
+└──────────┴──────────┴─────────┘
+```
+
 ## parquet refused
 
 These are x-sql's own: DuckDB reads each.
