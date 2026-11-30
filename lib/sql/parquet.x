@@ -35,7 +35,7 @@
 (import x/core/doors char->int int& int+ int- int* int/ int< int= int>> int<< str-byte-ref)
 (import x/core/logic equal?)
 (import sql/number sql-double-bytes sql-single-bytes)
-(import sql/eval sql-bytes-blob sql-swept-map)
+(import sql/eval sql-bytes-blob)
 
 ; --- bytes -------------------------------------------------------------------
 ;
@@ -392,14 +392,6 @@
 (def %pq-julian-epoch 2440588)
 (def %pq-micros-day 86400000000)
 
-; How many values are read between sweeps.  The platform sweeps only when
-; asked, so each loop over a page's values asks as it goes.
-(def %pq-sweep-every 200)
-
-; A sweep when N, a loop's count, is a whole number of the sweep's
-(def %pq-sweep
-  (fn (_ n) (when (int= (Num remainder n %pq-sweep-every) 0) (Heap collect))))
-
 ; One value of the PHYSICAL type, plain, at AT: (VALUE . the place after).
 ; A fixed array is LENGTH bytes; an INT96, a time of day in nanoseconds
 ; and a Julian day, is the timestamp it was written for, in microseconds.
@@ -429,15 +421,13 @@
     (if (int= physical %pq-boolean)
       ((fn (self i acc)
          (if (int< i 0) acc
-           (do (%pq-sweep i)
-               (self (int- i 1)
-                     (pair (int= (int& (int>> (%pq-byte buf (int+ at (int>> i 3))) (int& i 7)) 1) 1)
-                           acc)))))
+           (self (int- i 1)
+                 (pair (int= (int& (int>> (%pq-byte buf (int+ at (int>> i 3))) (int& i 7)) 1) 1)
+                       acc))))
        (int- n 1) ())
       ((fn (self at left acc)
          (if (int< left 1) (List reverse acc)
            (let ((v (%pq-plain-value buf at physical length)))
-             (%pq-sweep left)
              (self (rest v) (int- left 1) (pair (first v) acc)))))
        at n ()))))
 
@@ -449,7 +439,6 @@
       ((fn (self i acc)
          (if (int= i n) acc
            (let ((bit (int* i width)))
-             (%pq-sweep (int+ i 1))
              (self (int+ i 1)
                    (pair (int& (int>> (%pq-uint buf (int+ at (int>> bit 3))
                                                 (int>> (int+ (int+ (int& bit 7) width) 7) 3))
@@ -469,7 +458,6 @@
            (let ((bit (* i width)))
              (let ((bytes (%pq-bytes-reversed buf (+ at (Num quotient bit 8))
                                               (Num quotient (+ (Num remainder bit 8) width 7) 8))))
-               (%pq-sweep (int+ i 1))
                (self (int+ i 1)
                      (pair (Num remainder
                              (Num quotient (List fold (fn (_ acc b) (+ (* acc 256) b)) 0 bytes)
@@ -490,8 +478,7 @@
 (def %pq-runs
   (fn (_ buf at end width count)
     (let ((bytes (int>> (int+ width 7) 3)))
-      ((fn (self at left acc runs)
-         (%pq-sweep runs)
+      ((fn (self at left acc)
          (match
            ((int< left 1) (List reverse acc))
            ((not (int< at end))
@@ -502,14 +489,13 @@
                  (if (int= (int& (first head) 1) 1)
                    (let ((take (if (int< left (int* n 8)) left (int* n 8))))
                      (self (int+ at (int* n width)) (int- left take)
-                           (%pq-unpacked buf at width take acc) (int+ runs 1)))
+                           (%pq-unpacked buf at width take acc)))
                    (let ((take (if (int< left n) left n))
                          (v (%pq-uint buf at bytes)))
                      (self (int+ at bytes) (int- left take)
                            ((fn (again k acc) (if (int< k 1) acc (again (int- k 1) (pair v acc))))
-                            take acc)
-                           (int+ runs 1)))))))))
-       at count () 1))))
+                            take acc)))))))))
+       at count ()))))
 
 ; --- the encodings of differences and of split bytes -------------------------
 
@@ -537,6 +523,7 @@
                 (per (Num quotient (first size) (first parts))))
             ((fn (self at left last acc)
                (if (< left 1) (pair (List reverse acc) at)
+                 ; a sweep at each block, as x sweeps only when asked
                  (let ((least (do (Heap collect) (%pq-varint buf at))))
                    (let ((widths (%pq-bytes buf (rest least) (first parts)))
                          (low (%pq-zigzag (first least))))
@@ -564,12 +551,11 @@
 (def %pq-delta-lengths
   (fn (_ buf at)
     (let ((lengths (%pq-deltas buf at %pq-2^32)))
-      ((fn (self lengths at acc n)
+      ((fn (self lengths at acc)
          (if (null? lengths) (pair (List reverse acc) at)
-           (do (%pq-sweep n)
-               (self (rest lengths) (int+ at (first lengths))
-                     (pair (%pq-bytes buf at (first lengths)) acc) (int+ n 1)))))
-       (first lengths) (rest lengths) () 1))))
+           (self (rest lengths) (int+ at (first lengths))
+                 (pair (%pq-bytes buf at (first lengths)) acc))))
+       (first lengths) (rest lengths) ()))))
 
 ; How many bytes a value of PHYSICAL takes, LENGTH for a fixed array
 (def %pq-physical-size
@@ -600,13 +586,12 @@
 ; VALUES with a NULL wherever LEVELS, a number to a row, has a 0
 (def %pq-with-nulls
   (fn (_ levels values)
-    ((fn (self levels values acc n)
-       (%pq-sweep n)
+    ((fn (self levels values acc)
        (match
          ((null? levels) (List reverse acc))
-         ((int= (first levels) 0) (self (rest levels) values (pair () acc) (int+ n 1)))
-         (#t (self (rest levels) (rest values) (pair (first values) acc) (int+ n 1)))))
-     levels values () 1)))
+         ((int= (first levels) 0) (self (rest levels) values (pair () acc)))
+         (#t (self (rest levels) (rest values) (pair (first values) acc)))))
+     levels values ())))
 
 ; --- pages -------------------------------------------------------------------
 
@@ -655,26 +640,26 @@
   (fn (_ buf at end encoding present column dict)
     (match
       ((= encoding %pq-plain)
-        (sql-swept-map (List third column)
+        (List map (List third column)
                   (%pq-plain-values buf at (first column) (List second column) present)))
       ((or (= encoding %pq-plain-dictionary) (= encoding %pq-rle-dictionary))
         (do (when (null? dict)
               (error "Invalid Input Error: a page of the Parquet file has no dictionary"))
-            (sql-swept-map (fn (_ i) (Vector ref i dict))
+            (List map (fn (_ i) (Vector ref i dict))
                       (%pq-runs buf (int+ at 1) end (%pq-byte buf at) present))))
       ((and (= encoding %pq-rle) (int= (first column) %pq-boolean))
-        (sql-swept-map (fn (_ bit) (int= bit 1))
+        (List map (fn (_ bit) (int= bit 1))
                   (%pq-runs buf (int+ at 4) end 1 present)))
       ((and (= encoding %pq-delta-binary-packed)
             (or (int= (first column) %pq-type-int32) (int= (first column) %pq-type-int64)))
-        (sql-swept-map (List third column)
+        (List map (List third column)
                   (List take present
                     (first (%pq-deltas buf at (if (int= (first column) %pq-type-int32)
                                                 %pq-2^32 %pq-2^64))))))
       ((and (= encoding %pq-delta-length-byte-array) (int= (first column) %pq-type-byte-array))
-        (sql-swept-map (List third column) (List take present (first (%pq-delta-lengths buf at)))))
+        (List map (List third column) (List take present (first (%pq-delta-lengths buf at)))))
       ((= encoding %pq-byte-stream-split)
-        (sql-swept-map (List third column)
+        (List map (List third column)
                   (%pq-split-values buf at (first column) (List second column) present)))
       (#t (error (Str8 append "Not implemented Error: a Parquet page encoded as "
                               (%pq-named %pq-encodings encoding)))))))
@@ -739,6 +724,7 @@
       ((fn (self at left dict pages)
          (if (< left 1)
            (List fold (fn (_ acc page) (List append page acc)) () pages)
+           ; a sweep at each page, as x sweeps only when asked
            (let ((head (do (Heap collect) (%pq-struct buf at))))
              (let ((header (first head)) (body (rest head)))
                (let ((kind (%pq-field header 1))
@@ -752,7 +738,7 @@
                            (n (%pq-field (%pq-field header 7) 1)))
                        (self (+ body size) left
                              (Vector from-list
-                               (sql-swept-map (List third column)
+                               (List map (List third column)
                                  (%pq-plain-values (first page) (rest page) (first column)
                                                    (List second column) n)))
                              pages)))
@@ -818,7 +804,7 @@
           (let ((values
                   (List map
                     (fn (_ column i)
-                      (sql-swept-map (fn (_ v) (pair (List second column) v))
+                      (List map (fn (_ v) (pair (List second column) v))
                         (List fold
                           (fn (_ acc group)
                             (let ((chunk (List ref i (%pq-field group 1))))
