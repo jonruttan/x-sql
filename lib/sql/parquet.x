@@ -571,7 +571,7 @@
 (def %pq-split-values
   (fn (_ buf at physical length n)
     (let ((k (%pq-physical-size physical length)))
-      (sql-swept-map
+      (List map
         (fn (_ i)
           (let ((bytes (List map (fn (_ j) (%pq-byte buf (int+ at (int+ (int* j n) i))))
                                  (List range 0 k))))
