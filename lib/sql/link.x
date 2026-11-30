@@ -108,7 +108,7 @@
     (let ((tried (guard (e (pair (lit failed) e)) (pair (lit read) ((link recv))))))
       (match
         ((eq? (first tried) (lit read)) (rest tried))
-        ((%sql-interrupted? (rest tried)) (self link))
+        ((%sql-interrupted? (rest tried)) (do (Heap collect) (self link)))
         (#t (error (Str8 str (rest tried))))))))
 
 ; A region's bytes as a string.  For text: a NUL among them ends it.
