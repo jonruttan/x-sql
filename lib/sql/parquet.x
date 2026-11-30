@@ -59,6 +59,11 @@
 (def %pq-2^32 4294967296)
 (def %pq-2^63 9223372036854775808)
 (def %pq-2^64 18446744073709551616)
+(def %pq-least-32 -2147483648)
+(def %pq-least-64 -9223372036854775808)
+
+; Two to each power below eight, for a bit's place in its byte
+(def %pq-bit-places (Vector from-list (list 1 2 4 8 16 32 64 128)))
 
 ; Four bytes and eight as numbers with a sign, in two's complement
 (def %pq-int32
@@ -461,8 +466,7 @@
                (self (int+ i 1)
                      (pair (Num remainder
                              (Num quotient (List fold (fn (_ acc b) (+ (* acc 256) b)) 0 bytes)
-                                           (List fold (fn (_ acc b) (* acc 2)) 1
-                                                      (List range 0 (Num remainder bit 8))))
+                                           (Vector ref (Num remainder bit 8) %pq-bit-places))
                              span)
                            acc))))))
        0 acc))))
@@ -500,12 +504,16 @@
 ; --- the encodings of differences and of split bytes -------------------------
 
 ; A whole number of WIDE bytes, as a number with a sign: what a sum of
-; differences comes to, two's complement having wrapped it
+; differences comes to, two's complement having wrapped it.  One already
+; in the column's range, as nearly every sum is, is taken as it is.
 (def %pq-wrapped
   (fn (_ n span)
-    (let ((u (- n (* span (Num quotient n span)))))
-      (let ((u (if (< u 0) (+ u span) u)))
-        (if (< u (Num quotient span 2)) u (- u span))))))
+    (let ((half (if (= span %pq-2^32) %pq-2^31 %pq-2^63))
+          (least (if (= span %pq-2^32) %pq-least-32 %pq-least-64)))
+      (if (and (< n half) (not (< n least))) n
+        (let ((u (- n (* span (Num quotient n span)))))
+          (let ((u (if (< u 0) (+ u span) u)))
+            (if (< u half) u (- u span))))))))
 
 ; The whole numbers at AT written as their differences, as (VALUES . the
 ; place after them).  A header says how many values a block has, in how
