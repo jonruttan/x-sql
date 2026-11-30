@@ -1788,6 +1788,16 @@
     (List map (fn (_ c) (sql-column (first table) (first c) (List second c)))
               (List second table))))
 
+; A statement of KIND that writes to the table NAME is refused when the
+; table is the opened file's: the file is read, never written
+(def %sql-writable!
+  (fn (_ kind name)
+    (when (and (not (%sql-tables has? (%sql-key name))) (not (null? (sql-opened)))
+               (%sql-sqlite-has? (List second (sql-opened)) name))
+      (error (Str8 append "Invalid Input Error: Cannot execute statement of type \"" kind
+                          "\" on database \"" (first (sql-opened))
+                          "\" which is attached in read-only mode!")))))
+
 ; TABLE with ROWS for its rows
 (def %sql-store!
   (fn (_ table rows)
@@ -1838,6 +1848,7 @@
     (method update (self stmt)
       (when (sql-windowed? (rest (rest stmt)))
         (error "Binder Error: window functions are not allowed in UPDATE"))
+      (%sql-writable! "UPDATE" (List second stmt))
       (let ((table (%sql-table (List second stmt))) (where (List ref 3 stmt)))
         (let ((columns (%sql-table-scope-columns table))
               (places (List map
@@ -1876,6 +1887,7 @@
           (%sql-file-options (List drop 5 stmt)))))
     ; A file's rows added to a table, each value cast to its column
     (method copy-from (self stmt)
+      (%sql-writable! "COPY" (List second stmt))
       (let ((table (%sql-table (List second stmt)))
             (result (sql-file-read (List third stmt) (List ref 3 stmt)
                                    (%sql-file-options (List drop 4 stmt)))))
@@ -1885,6 +1897,7 @@
               (List map (fn (_ values) (%sql-insert-row table places () values))
                         (List third result)))))))
     (method delete (self stmt)
+      (%sql-writable! "DELETE" (List second stmt))
       (let ((table (%sql-table (List second stmt))) (where (List third stmt)))
         (let ((columns (%sql-table-scope-columns table)))
           (%sql-store! table
@@ -1913,6 +1926,7 @@
                                  "\" already exists!"))))
             ()))))
     (method insert (self stmt)
+      (%sql-writable! "INSERT" (List second stmt))
       (let ((table (%sql-table (List second stmt))) (given (List ref 3 stmt)))
         (let ((places (%sql-places table (List third stmt)))
               (rows-of-values
@@ -1926,6 +1940,7 @@
                 rows-of-values))))))
     (method drop (self stmt)
       (let ((name (List second stmt)))
+        (%sql-writable! "DROP" name)
         (if (%sql-tables has? (%sql-key name))
           (%sql-tables del! (%sql-key name))
           (unless (List third stmt) (%sql-table name)))

@@ -36,6 +36,7 @@
 (import x/type/list)
 (import x/type/str)
 (import x/type/dict)
+(import x/type/assoc)
 (import x/num/tower)
 (import x/num/float)
 (import x/sys/file)
@@ -575,6 +576,12 @@
                   (%sq-typed-rows columns (%sq-rows db (rest (List ref 3 row))))
                   (%sq-keyed-rows db columns keys (rest (List ref 3 row))))))))))
 
+; Whether the file at PATH is there and holds nothing: a database with no
+; tables, as SQLite makes one before anything is written to it
+(def %sq-empty?
+  (fn (_ path)
+    (and (File exists? path) (= (Assoc get (lit size) (File stat path)) 0))))
+
 ; What F answers for the open file at PATH.  The file is closed whether F
 ; answered or an error was raised, and the error is raised again with its
 ; words.
@@ -588,7 +595,10 @@
 
 ; The table NAME of the SQLite file at PATH, as %sq-table answers it
 (def sql-sqlite-read
-  (fn (_ path name) (%sq-with path (fn (_ db) (%sq-table db name)))))
+  (fn (_ path name)
+    (when (%sq-empty? path)
+      (error (Str8 append "Catalog Error: Table with name " name " does not exist!")))
+    (%sq-with path (fn (_ db) (%sq-table db name)))))
 
 ; What SQLite names its own tables with at the start
 (def %sq-own "sqlite_")
@@ -597,7 +607,8 @@
 ; order the file has them, SQLite's own left out
 (def sql-sqlite-tables
   (fn (_ path)
-    (%sq-with path
+    (if (%sq-empty? path) ()
+     (%sq-with path
       (fn (_ db)
         (List map (fn (_ row) (rest (List second row)))
           (List filter
@@ -605,12 +616,14 @@
               (and (not (null? (first row))) (not (null? (List second row)))
                    (List includes? (rest (first row)) (list "table" "view"))
                    (not (Str8 starts? %sq-own (sql-lower (rest (List second row)))))))
-            (List map (fn (_ row) (%sq-record (rest row))) (%sq-rows db 1))))))))
+            (List map (fn (_ row) (%sq-record (rest row))) (%sq-rows db 1)))))))))
 
 ; The columns of the table NAME of the SQLite file at PATH, each (NAME
 ; TYPE); nil for a view, whose columns its own statement says
 (def sql-sqlite-columns
   (fn (_ path name)
+    (when (%sq-empty? path)
+      (error (Str8 append "Catalog Error: Table with name " name " does not exist!")))
     (%sq-with path
       (fn (_ db)
         (let ((row (%sq-schema-row db name)))
@@ -660,13 +673,14 @@
 ; when NAME is a table, or nothing the file has.
 (def sql-sqlite-view
   (fn (_ path name)
-    (%sq-with path
+    (if (%sq-empty? path) ()
+     (%sq-with path
       (fn (_ db)
         (let ((row (%sq-schema-row db name)))
           (if (or (null? row) (not (str=? (rest (first row)) "view"))) ()
             (let ((tokens (sql-lex (rest (List ref 4 row)))))
               (list (%sq-view-names tokens)
                     (Str8 join "" (List map %sq-text (%sq-after-as tokens)))
-                    (rest (List ref 4 row))))))))))
+                    (rest (List ref 4 row)))))))))))
 
 (provide sql/sqlite sql-sqlite-read sql-sqlite-tables sql-sqlite-columns sql-sqlite-view)
