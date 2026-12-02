@@ -142,8 +142,8 @@ What is built:
   `skip`, `nullstr`, `names`, `columns`, `types` and `all_varchar`, as
   `read_csv('f.csv', delim = ';', header = false)`. `FROM
   'people.parquet'` and `read_parquet`: a Parquet file of flat columns
-  (`lib/sql/parquet.x`), its pages plain or dictionary encoded, as they
-  are or in gzip, its columns in DuckDB's types for what the file says
+  (`lib/sql/parquet.x`), its pages plain, dictionary encoded, as differences
+  or as split streams, as they are or in gzip, its columns in DuckDB's types for what the file says
   they are; a nested column, another compression and another encoding
   are refused by name. `ATTACH 'file.db' AS shop` names a SQLite database file, whose
   tables are then `shop.customers`, in `.tables` and `.schema` too, until
@@ -234,7 +234,7 @@ In this order:
 
 1. DuckDB's friendlier forms: a CSV's quote, escape and comment marks; a
    Parquet file's Snappy and Zstandard pages, its nested columns and its
-   delta encodings.
+   texts written by their shared starts.
 2. The servers the rest of the way: a certificate authority of one's own for
    `verify-full`.
 3. Writing a SQLite file: `INSERT`, `UPDATE`, `DELETE`, `CREATE` and

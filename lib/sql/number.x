@@ -20,6 +20,8 @@
 (import x/num/bigint)
 (import x/type/convert)
 (import x/num/float)
+(import x/type/vector)
+(import x/type/dict)
 
 ; --- powers ------------------------------------------------------------------
 
@@ -43,10 +45,41 @@
 ; finite
 (def %sql-step 500)
 
+; The least and the greatest powers of two a double holds exactly
+(def %sql-least-two -1074)
+(def %sql-most-two 1023)
+
+; Those powers as doubles, made at the first asking, by halving and
+; doubling 1.0 one step at a time
+(def %sql-twos (Dict make))
+(def %sql-power-of-two
+  (fn (_ k)
+    (when (null? (%sql-twos get-or () (lit table)))
+      (let ((table (Vector make (+ (- %sql-most-two %sql-least-two) 1) ()))
+            (one (- 0 %sql-least-two))
+            (half (/ (Float from 1) %sql-two)))
+        (Vector set! one (Float from 1) table)
+        ((fn (self i x)
+           (when (<= i %sql-most-two)
+             (Vector set! (+ one i) x table)
+             (when (= (Num remainder i 256) 0) (Heap collect))
+             (self (+ i 1) (* x %sql-two))))
+         1 %sql-two)
+        ((fn (self i x)
+           (when (>= i %sql-least-two)
+             (Vector set! (+ one i) x table)
+             (when (= (Num remainder i 256) 0) (Heap collect))
+             (self (- i 1) (* x half))))
+         -1 half)
+        (Heap collect)
+        (%sql-twos set! (lit table) table)))
+    (Vector ref (- k %sql-least-two) (%sql-twos get (lit table)))))
+
 ; X times 2^K, in steps a double can hold
 (def %sql-scale2
   (fn (self x k)
     (match
+      ((and (>= k %sql-least-two) (<= k %sql-most-two)) (* x (%sql-power-of-two k)))
       ((> k %sql-step)
         (self (* x (Float pow %sql-two (Float from %sql-step))) (- k %sql-step)))
       ((< k (- 0 %sql-step))

@@ -339,8 +339,8 @@
       (match
         ((= (first m) %pg-type-error) (error (%pg-report (rest m))))
         ((= (first m) %pg-type-ready) key)
-        ((= (first m) %pg-type-key) (self link (Bytes copy (rest m))))
-        (#t (self link key))))))
+        ((= (first m) %pg-type-key) (do (Heap collect) (self link (Bytes copy (rest m)))))
+        (#t (do (Heap collect) (self link key)))))))
 
 ; A session on LINK: TLS when TLS, a list of a mode and the server's name,
 ; asks for it; the startup message; authentication; and the server's
