@@ -173,6 +173,71 @@ shouted
 Catalog Error: Table with name nope does not exist!
 ```
 
+### a statement that writes to one of the file's tables is refused, as DuckDB refuses one on a file attached read-only
+
+```x
+(sql "INSERT INTO customers (name) VALUES ('Al')")
+```
+---
+```output
+Invalid Input Error: Cannot execute statement of type "INSERT" on database "shop" which is attached in read-only mode!
+```
+
+### UPDATE
+
+```x
+(sql "UPDATE customers SET name = 'Al'")
+```
+---
+```output
+Invalid Input Error: Cannot execute statement of type "UPDATE" on database "shop" which is attached in read-only mode!
+```
+
+### DELETE
+
+```x
+(sql "DELETE FROM customers")
+```
+---
+```output
+Invalid Input Error: Cannot execute statement of type "DELETE" on database "shop" which is attached in read-only mode!
+```
+
+### DROP
+
+```x
+(sql "DROP TABLE IF EXISTS customers")
+```
+---
+```output
+Invalid Input Error: Cannot execute statement of type "DROP" on database "shop" which is attached in read-only mode!
+```
+
+### COPY FROM, before the file it names is read
+
+```x
+(sql "COPY customers FROM 'nope.csv'")
+```
+---
+```output
+Invalid Input Error: Cannot execute statement of type "COPY" on database "shop" which is attached in read-only mode!
+```
+
+### a table made in the session with the same name takes the rows
+
+```x
+(sql "CREATE OR REPLACE TABLE customers AS SELECT 'here' AS name; INSERT INTO customers VALUES ('also'); SELECT count(*) AS n FROM customers; DROP TABLE customers")
+```
+---
+```output
+┌───────┐
+│   n   │
+│ int64 │
+├───────┤
+│     2 │
+└───────┘
+```
+
 ### DETACH by the file's name lets it go
 
 ```x
@@ -190,3 +255,21 @@ Catalog Error: Table with name customers does not exist!
 ```
 ---
     "Invalid Error: Unable to open database \"nope.sqlite3\": unable to open database file"
+
+### an empty file is a database with no tables, as SQLite makes one before anything is written to it
+
+```x
+(write (sql-open! (Str8 append sql-fixtures "empty.sqlite3")))
+```
+---
+    "empty"
+
+### and has none to read
+
+```x
+(sql "SELECT * FROM test")
+```
+---
+```output
+Catalog Error: Table with name test does not exist!
+```
