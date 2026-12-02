@@ -60,7 +60,6 @@
 (def %pq-2^63 9223372036854775808)
 (def %pq-2^64 18446744073709551616)
 (def %pq-least-32 -2147483648)
-(def %pq-least-64 -9223372036854775808)
 
 ; Two to each power below eight, for a bit's place in its byte
 (def %pq-bit-places (Vector from-list (list 1 2 4 8 16 32 64 128)))
@@ -508,12 +507,16 @@
 ; in the column's range, as nearly every sum is, is taken as it is.
 (def %pq-wrapped
   (fn (_ n span)
-    (let ((half (if (= span %pq-2^32) %pq-2^31 %pq-2^63))
-          (least (if (= span %pq-2^32) %pq-least-32 %pq-least-64)))
-      (if (and (< n half) (not (< n least))) n
-        (let ((u (- n (* span (Num quotient n span)))))
-          (let ((u (if (< u 0) (+ u span) u)))
-            (if (< u half) u (- u span))))))))
+    (match
+      ; a machine number is in the range of a column as wide as a word or
+      ; wider, and one of 32 bits is compared without the tower
+      ((and (Float integer? n) (not (Float integer? span))) n)
+      ((and (Float integer? n) (int< n %pq-2^31) (not (int< n %pq-least-32))) n)
+      (#t
+        (let ((half (if (= span %pq-2^32) %pq-2^31 %pq-2^63)))
+          (let ((u (- n (* span (Num quotient n span)))))
+            (let ((u (if (< u 0) (+ u span) u)))
+              (if (< u half) u (- u span)))))))))
 
 ; The whole numbers at AT written as their differences, as (VALUES . the
 ; place after them).  A header says how many values a block has, in how
