@@ -22,6 +22,7 @@
 (import x/num/float)
 (import x/type/vector)
 (import x/type/dict)
+(import x/core/doors int& int+ int< int<< int>>)
 
 ; --- powers ------------------------------------------------------------------
 
@@ -400,26 +401,46 @@
                                   (- field bias fraction-bits))))))
         (if sign (- zero x) x)))))
 
+; Whether a machine number holds 64 bits, so that a double's fields are
+; taken from its bytes with machine operations rather than the tower's
+(def %sql-wide-words (Float integer? 4294967296))
+
+; BYTES, a list, as one number with machine operations, the first highest
+(def %sql-bytes-word
+  (fn (_ bytes) (List fold (fn (_ acc b) (int+ (int<< acc 8) b)) 0 bytes)))
+
 ; The double whose eight bytes are BYTES, a list, the first the highest:
 ; a sign, an exponent field of eleven bits and a fraction of fifty-two
 (def sql-double-bytes
   (fn (_ bytes)
-    (let ((n (%sql-bytes-uint bytes)))
+    (if %sql-wide-words
+      (let ((b0 (first bytes)) (b1 (List second bytes)))
+        (%sql-binary-float (int< 127 b0)
+                           (int+ (int<< (int& b0 127) 4) (int>> b1 4))
+                           (int+ (int<< (int& b1 15) 48) (%sql-bytes-word (rest (rest bytes))))
+                           52 %sql-2^52 2047 1023))
+     (let ((n (%sql-bytes-uint bytes)))
       (%sql-binary-float (>= n %sql-2^63)
                          (Num remainder (Num quotient n %sql-2^52) 2048)
                          (Num remainder n %sql-2^52)
-                         52 %sql-2^52 2047 1023))))
+                         52 %sql-2^52 2047 1023)))))
 
 ; The single, as a double, whose four bytes are BYTES, a list, the first
 ; the highest: a sign, an exponent field of eight bits and a fraction of
 ; twenty-three
 (def sql-single-bytes
   (fn (_ bytes)
-    (let ((n (%sql-bytes-uint bytes)))
+    (if %sql-wide-words
+      (let ((b0 (first bytes)) (b1 (List second bytes)))
+        (%sql-binary-float (int< 127 b0)
+                           (int+ (int<< (int& b0 127) 1) (int>> b1 7))
+                           (int+ (int<< (int& b1 127) 16) (%sql-bytes-word (rest (rest bytes))))
+                           23 %sql-2^23 255 127))
+     (let ((n (%sql-bytes-uint bytes)))
       (%sql-binary-float (>= n %sql-2^31)
                          (Num remainder (Num quotient n %sql-2^23) 256)
                          (Num remainder n %sql-2^23)
-                         23 %sql-2^23 255 127))))
+                         23 %sql-2^23 255 127)))))
 
 (provide sql/number
   sql-pow10 sql-double-digits sql-double-text sql-double-of sql-real-text
