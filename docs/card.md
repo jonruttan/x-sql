@@ -269,6 +269,7 @@ DETACH shop;
 | `read_csv('f', delim = ';', header = false)` | with options; `read_json` too |
 | `ATTACH 'f.db' AS s` `DETACH s`    | a SQLite file's tables, as `s.table`  |
 | `sqlite_scan('f.db', 'table')`     | one of its tables, nothing attached   |
+| `INSERT INTO t` on an opened file  | written to the file, indexes and all  |
 | `COPY t TO 'f.csv'` `COPY (SELECT ...) TO 'f'` | write a file              |
 | `COPY t FROM 'f.csv'`              | read one into a table                 |
 | `(FORMAT json, HEADER, DELIMITER ';')` | `COPY`'s options                  |

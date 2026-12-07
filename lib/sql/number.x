@@ -442,8 +442,36 @@
                          (Num remainder n %sql-2^23)
                          23 %sql-2^23 255 127)))))
 
+; N, a whole number not below zero, as its K bytes, the highest first
+(def %sql-uint-bytes
+  (fn (_ n k)
+    ((fn (self left n acc)
+       (if (= left 0) acc
+         (self (- left 1) (Num quotient n 256) (pair (Num remainder n 256) acc))))
+     k n ())))
+
+; The eight bytes of the finite double X, the first the highest: its sign,
+; its exponent field and its fraction, a number too small for the
+; exponent's least written with none
+(def sql-double-to-bytes
+  (fn (_ x)
+    (let ((sign (if (< x %sql-zero) %sql-2^63 0))
+          (a (if (< x %sql-zero) (- %sql-zero x) x)))
+      (%sql-uint-bytes
+        (+ sign
+           (if (= a %sql-zero) 0
+             (let ((split (%sql-split a)))
+               (let ((m (first split)) (q (rest split)))
+                 (let ((width (%sql-bits m 0)))
+                   (let ((e (+ q (- width 1))))
+                     (if (>= e -1022)
+                       (+ (* (+ e 1023) %sql-2^52)
+                          (- (* m (%sql-pow2 (- 53 width))) %sql-2^52))
+                       (* m (%sql-pow2 (+ q 1074))))))))))
+        8))))
+
 (provide sql/number
   sql-pow10 sql-double-digits sql-double-text sql-double-of sql-real-text
-  sql-real-of sql-double-bytes sql-single-bytes
+  sql-real-of sql-double-bytes sql-single-bytes sql-double-to-bytes
   sql-double-scaled sql-double-integer sql-double-finite?
   sql-decimal-read sql-rescale sql-decimal-text)

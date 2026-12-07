@@ -152,7 +152,7 @@ What is built:
   file.db` (or `sqlite://file.db`, `sqlite3://file.db`) or by `.open
   file.db` at the prompt, has it attached under its own name and reads its
   tables by their bare names too, which is how `.tables` and `.schema`
-  show them; a table made in the session with the same name is read first. The file is read, never written: a statement that writes to one of its tables is refused as DuckDB refuses one on a file attached read-only, and an empty file, as SQLite makes one before anything is written to it, is a database with no tables. Either way a table is read from the file's
+  show them; a table made in the session with the same name is read first. `INSERT` into one of the file's tables writes the file, its indexes kept and its `NOT NULL`, `UNIQUE` and `PRIMARY KEY` held as SQLite holds them, a statement whose rows break one writing none of them; the other statements that write to one of its tables are refused as DuckDB refuses one on a file attached read-only, and an empty file, as SQLite makes one before anything is written to it, is a database with no tables. Either way a table is read from the file's
   pages, its columns in DuckDB's types for their declared ones, a table
   made `WITHOUT ROWID` from the index its rows are in, and a view by
   running the statement the file keeps for it. `COPY table TO 'file'`, `COPY
@@ -237,9 +237,9 @@ In this order:
    texts written by their shared starts.
 2. The servers the rest of the way: a certificate authority of one's own for
    `verify-full`.
-3. Writing a SQLite file: `INSERT`, `UPDATE`, `DELETE`, `CREATE` and
-   `DROP` on a file's tables, its pages written back, so that a session
-   opened on a file keeps what it does there.
+3. Writing a SQLite file the rest of the way: `UPDATE`, `DELETE`, `CREATE`
+   and `DROP` on a file's tables, and `INSERT` into a table made `WITHOUT
+   ROWID`, so that a session opened on a file keeps what it does there.
 
 ## Tests
 

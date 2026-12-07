@@ -40,6 +40,7 @@
 (import x/num/tower)
 (import x/num/float)
 (import x/sys/file)
+(import x/codec/bytes)
 (import x/core/doors char->int int& int+ int- int* int/ int< int= str-make str-byte-ref)
 (import sql/words sql-lower)
 (import sql/lex sql-lex)
@@ -109,19 +110,6 @@
 ; as the sixty-four bits of its two's complement
 (def %sq-signed
   (fn (_ n) (if (>= n %sq-2^63) (- n %sq-2^64) n)))
-
-; A varint at the front of BYTES, as (VALUE REST COUNT): seven bits a byte,
-; the highest first, a byte below 128 the last, and the ninth byte whole.
-; Only a ninth byte makes a number wider than the machine's.
-(def %sq-varint
-  (fn (_ bytes)
-    (let ((go (fn (self left acc n)
-                (let ((b (first left)))
-                  (match
-                    ((int= n 8) (list (%sq-signed (+ (* acc 256) b)) (rest left) 9))
-                    ((int< b 128) (list (int+ (int* acc 128) b) (rest left) (int+ n 1)))
-                    (#t (self (rest left) (int+ (int* acc 128) (int- b 128)) (int+ n 1))))))))
-      (go bytes 0 0))))
 
 ; A varint of BUF at AT, as (VALUE . the place after it)
 (def %sq-varint-at
@@ -226,27 +214,30 @@
         (let ((kept (+ least (Num remainder (- total least) (- usable %sq-page-number)))))
           (if (<= kept most) kept least))))))
 
-; The LEFT bytes of a record that are on overflow pages from page N
-(def %sq-overflow
-  (fn (self db n left)
-    (if (or (= n 0) (< left 1)) ()
+; The LEFT bytes of a record that are on overflow pages from page N, put
+; into the writer W
+(def %sq-overflow!
+  (fn (self db w n left)
+    (unless (or (= n 0) (< left 1))
       (let ((buf (%sq-page db n))
             (room (- (db get (lit usable)) %sq-page-number)))
         (let ((here (if (< left room) left room)))
-          (List append (%sq-bytes buf %sq-page-number here)
-                       (self db (%sq-uint buf 0 %sq-page-number) (- left here))))))))
+          (Bytes put w (list buf %sq-page-number here))
+          (self db w (%sq-uint buf 0 %sq-page-number) (- left here)))))))
 
-; The TOTAL bytes of the record that starts at AT in BUF, the rest of it
-; read from its overflow pages when it is longer than the page keeps
+; The TOTAL bytes of the record that starts at AT in BUF as one region
+; (BUF START LEN): of the page itself when it keeps them all, and when
+; not of a buffer they are put together in from the overflow pages
 (def %sq-payload
   (fn (_ db buf at total index)
     (let ((local (%sq-local (db get (lit usable)) total index)))
-      (if (= local total) (%sq-bytes buf at local)
-        (List append
-          (%sq-bytes buf at local)
-          (%sq-overflow db (%sq-uint buf (+ at local) %sq-page-number) (- total local)))))))
+      (if (= local total) (list buf at total)
+        (let ((w (Bytes writer)))
+          (Bytes put w (list buf at local))
+          (%sq-overflow! db w (%sq-uint buf (+ at local) %sq-page-number) (- total local))
+          (Bytes written w))))))
 
-; The row of a leaf's cell at AT, as (ROWID . BYTES of its record)
+; The row of a leaf's cell at AT, as (ROWID . the region of its record)
 (def %sq-leaf-row
   (fn (_ db buf at)
     (let ((total (%sq-varint-at buf at)))
@@ -324,47 +315,44 @@
 ; How many bytes a whole number of each of the first six kinds has
 (def %sq-int-sizes (list 0 1 2 3 4 6 8))
 
-; The value of kind K at the front of BYTES, as (VALUE . REST).  A value
-; is nil for a NULL, or (int . N), (real . X), (text . TEXT) or (blob .
-; BYTES), the bytes a list.
-(def %sq-value
-  (fn (_ k bytes)
+; How many bytes a value of kind K has
+(def %sq-kind-size
+  (fn (_ k)
     (match
-      ((= k 0) (pair () bytes))
-      ((< k 7)
-        (let ((n (List ref k %sq-int-sizes)))
-          (pair (pair (lit int) (%sq-list-int (List take n bytes))) (List drop n bytes))))
-      ((= k 7)
-        (pair (pair (lit real) (%sq-double (List take 8 bytes)))
-              (List drop 8 bytes)))
-      ((= k 8) (pair (pair (lit int) 0) bytes))
-      ((= k 9) (pair (pair (lit int) 1) bytes))
-      ((= (Num remainder k 2) 0)
-        (let ((n (Num quotient (- k 12) 2)))
-          (pair (pair (lit blob) (List take n bytes)) (List drop n bytes))))
-      (#t
-        (let ((n (Num quotient (- k 13) 2)))
-          (pair (pair (lit text) (if (= n 0) "" (bytes->str (List take n bytes))))
-                (List drop n bytes)))))))
+      ((< k 7) (List ref k %sq-int-sizes))
+      ((= k 7) 8)
+      ((< k 12) 0)
+      (#t (Num quotient (- k (if (= (Num remainder k 2) 0) 12 13)) 2)))))
 
-; The varints BYTES is made of
-(def %sq-kinds
-  (fn (self bytes)
-    (if (null? bytes) ()
-      (let ((read (%sq-varint bytes)))
-        (pair (first read) (self (List second read)))))))
+; The value of kind K at AT in BUF.  A value is nil for a NULL, or (int
+; . N), (real . X), (text . TEXT) or (blob . BYTES), the bytes a list.  A
+; text is copied out of the buffer whole.
+(def %sq-value
+  (fn (_ buf at k)
+    (let ((n (%sq-kind-size k)))
+      (match
+        ((= k 0) ())
+        ((< k 7) (pair (lit int) (%sq-list-int (%sq-bytes buf at n))))
+        ((= k 7) (pair (lit real) (%sq-double (%sq-bytes buf at 8))))
+        ((= k 8) (pair (lit int) 0))
+        ((= k 9) (pair (lit int) 1))
+        ((= (Num remainder k 2) 0) (pair (lit blob) (%sq-bytes buf at n)))
+        (#t (pair (lit text) (if (= n 0) "" (first (Bytes copy (list buf at n))))))))))
 
-; The values of the record BYTES is
+; The values of the record in the region (BUF START LEN): its header's
+; kinds read from the front, each value then read where the one before
+; it ends
 (def %sq-record
-  (fn (_ bytes)
-    (let ((size (%sq-varint bytes)))
-      (let ((kinds (%sq-kinds (List take (- (first size) (List third size)) (List second size))))
-            (body (List drop (- (first size) (List third size)) (List second size))))
-        (let ((go (fn (self kinds left)
-                    (if (null? kinds) ()
-                      (let ((v (%sq-value (first kinds) left)))
-                        (pair (first v) (self (rest kinds) (rest v))))))))
-          (go kinds body))))))
+  (fn (_ region)
+    (let ((buf (first region)) (start (List second region)))
+      (let ((size (%sq-varint-at buf start)))
+        (let ((body (+ start (first size))))
+          ((fn (self at vat acc)
+             (if (>= at body) (List reverse acc)
+               (let ((k (%sq-varint-at buf at)))
+                 (self (rest k) (+ vat (%sq-kind-size (first k)))
+                       (pair (%sq-value buf vat (first k)) acc)))))
+           (rest size) body ()))))))
 
 ; --- the schema --------------------------------------------------------------
 
@@ -683,4 +671,210 @@
                     (Str8 join "" (List map %sq-text (%sq-after-as tokens)))
                     (rest (List ref 4 row)))))))))))
 
-(provide sql/sqlite sql-sqlite-read sql-sqlite-tables sql-sqlite-columns sql-sqlite-view)
+; --- the whole file, for writing it --------------------------------------------
+
+; The file at PATH as it is, for sql/sqlite-write to write again:
+; (HEADER SIZE USABLE OBJECTS).  HEADER is the first hundred bytes, a
+; list; SIZE the page size and USABLE how much of a page is the file's.
+; OBJECTS are the schema's rows in its order, each (VALUES CELLS KEYED):
+; VALUES the row's record's values, (KIND NAME TABLE PAGE SQL), CELLS the
+; cells of its tree in their order, each (ROWID . REGIONS) of a table and
+; (nil . REGIONS) of an index or a table made WITHOUT ROWID, nil for what
+; has no tree, and KEYED whether its tree is an index's.  A cell's REGIONS
+; are a list of the one region (BUF START LEN) its record's bytes are in.
+; The pages are swept as they are read.
+(def sql-sqlite-contents
+  (fn (_ path)
+    (%sq-with path
+      (fn (_ db)
+        (let ((head (%sq-bytes (%sq-page db 1) 0 %sq-header-size))
+              (parts (fn (_ rows) (List map (fn (_ r) (pair (first r) (list (rest r)))) rows))))
+          (list head (db get (lit size)) (db get (lit usable))
+            (List map
+              (fn (_ row)
+                (let ((values (%sq-record (rest row))))
+                  (let ((kind (if (null? (first values)) "" (rest (first values))))
+                        (page (if (null? (List ref 3 values)) 0 (rest (List ref 3 values))))
+                        (sql (List ref 4 values)))
+                    (let ((keyed (or (str=? kind "index")
+                                     (and (str=? kind "table") (not (null? sql))
+                                          (not (null? (List second (%sq-columns (rest sql)))))))))
+                      (list values
+                        (match
+                          ((not (> page 0)) ())
+                          (keyed (parts (%sq-index-rows db page)))
+                          (#t (parts (%sq-rows db page))))
+                        keyed)))))
+              (%sq-rows db 1))))))))
+
+; --- a table's definition, for writing to it ----------------------------------
+
+; The tokens of SQL that are not blanks or comments
+(def %sq-tokens
+  (fn (_ sql)
+    (List reject (fn (_ tok) (List includes? (first tok) (list (lit blank) (lit comment))))
+                 (sql-lex sql))))
+
+; TOKENS after the parenthesis that opens at the first one, as %sq-parts
+; answers them
+(def %sq-parenthesized
+  (fn (_ tokens)
+    (%sq-parts (rest (List drop-while (fn (_ tok) (not (%sq-mark? tok "("))) tokens)))))
+
+; What a column of a key or an index is: PART's tokens, a name, a
+; COLLATE and ASC or DESC, as (NAME COLLATE DESC); nil when the part is
+; an expression rather than a column
+(def %sq-keyed
+  (fn (_ part)
+    (let ((go (fn (self left collate desc)
+                (match
+                  ((null? left) (list (%sq-name (first part)) collate desc))
+                  ((and (%sq-word? (first left) (list "collate")) (not (null? (rest left))))
+                    (self (rest (rest left)) (sql-lower (%sq-name (List second left))) desc))
+                  ((%sq-word? (first left) (list "asc")) (self (rest left) collate #f))
+                  ((%sq-word? (first left) (list "desc")) (self (rest left) collate #t))
+                  (#t ())))))
+      (if (or (null? part) (not (List includes? (first (first part)) (list (lit id) (lit qid) (lit str)))))
+        ()
+        (go (rest part) () #f)))))
+
+; A DEFAULT's literal, TOKENS from the one after DEFAULT, as a record's
+; value; the symbol expression for anything else
+(def %sq-default
+  (fn (_ tokens)
+    (let ((tok (if (null? tokens) () (first tokens))))
+      (match
+        ((null? tok) (lit expression))
+        ((eq? (first tok) (lit str)) (pair (lit text) (%sq-name tok)))
+        ((eq? (first tok) (lit num)) (%sq-number (%sq-text tok) #f))
+        ((and (eq? (first tok) (lit op)) (List includes? (%sq-text tok) (list "-" "+"))
+              (not (null? (rest tokens))) (eq? (first (List second tokens)) (lit num)))
+          (%sq-number (%sq-text (List second tokens)) (str=? (%sq-text tok) "-")))
+        ((%sq-word? tok (list "null")) ())
+        ((%sq-word? tok (list "true")) (pair (lit int) 1))
+        ((%sq-word? tok (list "false")) (pair (lit int) 0))
+        (#t (lit expression))))))
+
+; The number TEXT is, below zero when NEGATIVE, as a record's value: a
+; whole number when it is written as one
+(def %sq-number
+  (fn (_ text negative)
+    (if (List all? (fn (_ i) (Str8 includes? (Str8 sub i 1 text) "0123456789"))
+                     (List range 0 (Str8 length text)))
+      (let ((n (sql-cast (pair (lit varchar) text) (lit bigint))))
+        (pair (lit int) (if negative (- 0 n) n)))
+      (let ((x (sql-cast (pair (lit varchar) text) (lit double))))
+        (pair (lit real) (if negative (- (Float from 0) x) x))))))
+
+; The words that start a column's constraint
+(def %sq-constraint-words
+  (list "constraint" "primary" "not" "null" "unique" "check" "default" "collate"
+        "references" "generated" "as"))
+
+; One column of a CREATE TABLE's list, PART its tokens, as a Dict: name,
+; type (DuckDB's), rowid (whether it is the row's own number), declared
+; (its type's words in lower case, run together), not-null, default (nil
+; when it has none, else (VALUE)), collate, and the keys it is a column
+; of, primary and unique; check, autoincrement and generated when it has
+; them
+(def %sq-column-definition
+  (fn (_ part)
+    (let ((c (Dict make))
+          (typed (List take-while (fn (_ tok) (not (%sq-word? tok %sq-constraint-words))) (rest part)))
+          (after (List drop-while (fn (_ tok) (not (%sq-word? tok %sq-constraint-words))) (rest part))))
+      (let ((declared (sql-lower (Str8 join "" (List map %sq-text typed)))))
+        (c set! (lit name) (%sq-name (first part)))
+        (c set! (lit type) (%sq-type declared))
+        (c set! (lit declared) declared)
+        ((fn (self left)
+           (unless (null? left)
+             (let ((tok (first left)) (more (rest left)))
+               (match
+                 ((%sq-word? tok (list "constraint")) (self (if (null? more) () (rest more))))
+                 ((%sq-word? tok (list "primary"))
+                   (do (c set! (lit primary) #t)
+                       (when (List any? (fn (_ t) (%sq-word? t (list "desc"))) more)
+                         (c set! (lit desc) #t))
+                       (when (List any? (fn (_ t) (%sq-word? t (list "autoincrement"))) more)
+                         (c set! (lit autoincrement) #t))
+                       (self more)))
+                 ((%sq-word? tok (list "not")) (do (c set! (lit not-null) #t) (self more)))
+                 ((%sq-word? tok (list "unique")) (do (c set! (lit unique) #t) (self more)))
+                 ((%sq-word? tok (list "check"))
+                   (do (c set! (lit check) #t) (self (rest (%sq-parenthesized more)))))
+                 ((%sq-word? tok (list "default"))
+                   (do (c set! (lit default) (list (%sq-default more)))
+                       (self (if (null? more) () (rest more)))))
+                 ((%sq-word? tok (list "collate"))
+                   (do (unless (null? more) (c set! (lit collate) (sql-lower (%sq-name (first more)))))
+                       (self (if (null? more) () (rest more)))))
+                 ((%sq-word? tok (list "generated" "as")) (c set! (lit generated) #t))
+                 (#t (self more))))))
+         after)
+        (c set! (lit rowid)
+          (and (str=? declared "integer") (c get-or #f (lit primary)) (not (c get-or #f (lit desc)))))
+        c))))
+
+; What the statement SQL made a table with, for writing to it: (COLUMNS
+; KEYS WITHOUT-ROWID CHECK), COLUMNS each a Dict as %sq-column-definition
+; makes it, KEYS the PRIMARY KEY and UNIQUE constraints in the order the
+; statement has them, each (KIND COLUMNS) with KIND primary or unique and
+; COLUMNS each (NAME COLLATE DESC), and CHECK whether a constraint on the
+; whole table is a CHECK.  A column's own PRIMARY KEY or UNIQUE is a key
+; where the column stands.
+(def sql-sqlite-definition
+  (fn (_ sql)
+    (let ((made (%sq-parenthesized (%sq-tokens sql))))
+      (let ((parts (List reject null? (first made))))
+        (let ((columns (List map %sq-column-definition
+                         (List reject (fn (_ part) (%sq-word? (first part) %sq-table-words)) parts))))
+          (let ((keyed (fn (_ c kind)
+                         (list kind (list (list (c get (lit name)) (c get-or () (lit collate))
+                                                (c get-or #f (lit desc))))))))
+            (list columns
+              (List flat-map
+                (fn (_ part)
+                  (let ((part (if (%sq-word? (first part) (list "constraint"))
+                                (List drop 2 part) part)))
+                    (match
+                      ((%sq-word? (first part) (list "primary" "unique"))
+                        (list (list (if (%sq-word? (first part) (list "primary")) (lit primary) (lit unique))
+                                    (List map %sq-keyed (first (%sq-parenthesized part))))))
+                      ((%sq-word? (first part) %sq-table-words) ())
+                      (#t
+                        (let ((c (List find (fn (_ c) (str=? (c get (lit name)) (%sq-name (first part))))
+                                            columns)))
+                          (List append
+                            (if (and (c get-or #f (lit primary)) (not (c get (lit rowid))))
+                              (list (keyed c (lit primary))) ())
+                            (if (c get-or #f (lit unique)) (list (keyed c (lit unique))) ())))))))
+                parts)
+              (List any? (fn (_ tok) (%sq-word? tok (list "without"))) (rest made))
+              (List any?
+                (fn (_ part)
+                  (%sq-word? (first (if (%sq-word? (first part) (list "constraint")) (List drop 2 part) part))
+                             (list "check")))
+                parts))))))))
+
+; What the statement SQL made an index with: (UNIQUE COLUMNS PARTIAL),
+; COLUMNS each (NAME COLLATE DESC) or nil for an expression, PARTIAL
+; whether it has a WHERE
+(def sql-sqlite-index-definition
+  (fn (_ sql)
+    (let ((tokens (%sq-tokens sql)))
+      (let ((made (%sq-parenthesized tokens)))
+        (list (and (not (null? (rest tokens))) (%sq-word? (List second tokens) (list "unique")))
+              (List map %sq-keyed (first made))
+              (List any? (fn (_ tok) (%sq-word? tok (list "where"))) (rest made)))))))
+
+; What the statement SQL made a table with, (COLUMNS KEYS), as the reader
+; takes it: each column (NAME TYPE ROWID)
+(def sql-sqlite-made (fn (_ sql) (%sq-columns sql)))
+
+; The values of the record BYTES, each nil or (int . N), (real . X),
+; (text . TEXT) or (blob . BYTES)
+(def sql-sqlite-record (fn (_ bytes) (%sq-record bytes)))
+
+(provide sql/sqlite sql-sqlite-read sql-sqlite-tables sql-sqlite-columns sql-sqlite-view
+  sql-sqlite-contents sql-sqlite-made sql-sqlite-record sql-sqlite-definition
+  sql-sqlite-index-definition)
