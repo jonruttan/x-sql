@@ -29,7 +29,8 @@
 (import sql/words sql-lower sql-same-name?)
 (import sql/zone sql-zone-session!)
 (import sql/files sql-file-read sql-file-write sql-file-stem)
-(import sql/sqlite sql-sqlite-read sql-sqlite-tables sql-sqlite-view)
+(import sql/sqlite sql-sqlite-read sql-sqlite-tables sql-sqlite-view sql-sqlite-columns)
+(import sql/sqlite-write sql-sqlite-insert)
 (import sql/parse sql-parse)
 (import sql/eval
   sql-eval sql-expr-name sql-scope sql-select-runner! sql-column
@@ -1789,7 +1790,7 @@
               (List second table))))
 
 ; A statement of KIND that writes to the table NAME is refused when the
-; table is the opened file's: the file is read, never written
+; table is the opened file's: of what writes, only INSERT writes the file
 (def %sql-writable!
   (fn (_ kind name)
     (when (and (not (%sql-tables has? (%sql-key name))) (not (null? (sql-opened)))
@@ -1797,6 +1798,45 @@
       (error (Str8 append "Invalid Input Error: Cannot execute statement of type \"" kind
                           "\" on database \"" (first (sql-opened))
                           "\" which is attached in read-only mode!")))))
+
+; The rows an INSERT statement STMT gives TABLE, (NAME COLUMNS ROWS),
+; each value cast to its column and NULL where the statement names none
+(def %sql-insert-rows
+  (fn (_ table stmt)
+    (let ((given (List ref 3 stmt)))
+      (let ((places (%sql-places table (List third stmt)))
+            (rows-of-values
+              (if (and (not (null? given)) (symbol? (first given)))
+                (List third (%sql-query-result given ()))
+                (List map (fn (_ exprs) (List map (fn (_ e) (sql-eval e ())) exprs)) given))))
+        (List map
+          (fn (_ values) (%sql-insert-row table places (List third stmt) values))
+          rows-of-values)))))
+
+; Whether NAME is a table of the file the session was opened on and of no
+; table made in it, a statement that writes to it then writing the file
+(def %sql-file-table?
+  (fn (_ name)
+    (and (not (%sql-tables has? (%sql-key name))) (not (null? (sql-opened)))
+         (%sql-sqlite-has? (List second (sql-opened)) name))))
+
+; An INSERT STMT into a table of the opened file: its rows cast to the
+; columns' types as the file is read, and written to the file with the
+; columns it names, the others taking their DEFAULT.  A view of the file
+; is refused as DuckDB refuses one, in its words.  The writer takes each value with its type.
+(def %sql-file-insert
+  (fn (_ stmt)
+    (let ((path (List second (sql-opened))) (name (List second stmt)))
+      (unless (null? (sql-sqlite-view path name))
+        (error (Str8 append "Catalog Error: " name " is not an table")))
+      (let ((table (list name (sql-sqlite-columns path name) ())))
+        (sql-sqlite-insert path name (%sql-places table (List third stmt))
+          (List map
+            (fn (_ row)
+              (List map (fn (_ v c) (if (null? v) () (pair (List second c) v)))
+                        row (List second table)))
+            (%sql-insert-rows table stmt)))
+        ()))))
 
 ; TABLE with ROWS for its rows
 (def %sql-store!
@@ -1926,18 +1966,12 @@
                                  "\" already exists!"))))
             ()))))
     (method insert (self stmt)
-      (%sql-writable! "INSERT" (List second stmt))
-      (let ((table (%sql-table (List second stmt))) (given (List ref 3 stmt)))
-        (let ((places (%sql-places table (List third stmt)))
-              (rows-of-values
-                (if (and (not (null? given)) (symbol? (first given)))
-                  (List third (%sql-query-result given ()))
-                  (List map (fn (_ exprs) (List map (fn (_ e) (sql-eval e ())) exprs)) given))))
-          (%sql-store! table
-            (List append (List third table)
-              (List map
-                (fn (_ values) (%sql-insert-row table places (List third stmt) values))
-                rows-of-values))))))
+      (let ((name (List second stmt)))
+        (if (%sql-file-table? name)
+          (%sql-file-insert stmt)
+          (let ((table (%sql-table name)))
+            (%sql-store! table
+              (List append (List third table) (%sql-insert-rows table stmt)))))))
     (method drop (self stmt)
       (let ((name (List second stmt)))
         (%sql-writable! "DROP" name)
