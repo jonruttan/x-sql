@@ -340,6 +340,85 @@ a;b;c
 └─────────┴───────┘
 ```
 
+## marks
+
+### quote says another quote, which a quote written twice escapes
+
+```x
+(sql-files "FROM read_csv('{F}quote.csv', quote = '''')")
+```
+---
+```output
+┌─────────┬───────┐
+│  name   │   n   │
+│ varchar │ int64 │
+├─────────┼───────┤
+│ x,y     │     1 │
+│ it's    │     2 │
+└─────────┴───────┘
+```
+
+### escape says the byte that makes a quote, or itself, part of a field
+
+```x
+(sql-files "FROM read_csv('{F}escape.csv', escape = '\\')")
+```
+---
+```output
+┌─────────┬───────┐
+│  name   │   n   │
+│ varchar │ int64 │
+├─────────┼───────┤
+│ x"y     │     1 │
+│ p\q     │     2 │
+└─────────┴───────┘
+```
+
+### comment says the mark of a line that is no row, and of the end of what a line holds
+
+```x
+(sql-files "FROM read_csv('{F}comment.csv', comment = '#')")
+```
+---
+```output
+┌─────────┬───────┐
+│  name   │   n   │
+│ varchar │ int64 │
+├─────────┼───────┤
+│ ida     │     7 │
+│ bo#     │     9 │
+└─────────┴───────┘
+```
+
+DuckDB finds no separator for this file and is told it, `delim = ','`.
+
+### COPY with QUOTE and ESCAPE quotes a field that needs it, and escapes the quote and the escape in it
+
+```x
+(%seq (sql-files "COPY (SELECT 'x,y' AS a, 'it''s' AS b, 'p\\q' AS c, 'r''\\s' AS d) TO '{S}marks-out.csv' (QUOTE '''', ESCAPE '\\')") (display (File read-all (Str8 append sql-scratch "marks-out.csv"))))
+```
+---
+```output
+a,b,c,d
+'x,y','it\'s',p\q,'r\'\\s'
+```
+
+### COPY ... FROM with QUOTE
+
+```x
+(sql-files "CREATE OR REPLACE TABLE marked (name VARCHAR, n INT); COPY marked FROM '{F}quote.csv' (QUOTE ''''); FROM marked")
+```
+---
+```output
+┌─────────┬───────┐
+│  name   │   n   │
+│ varchar │ int32 │
+├─────────┼───────┤
+│ x,y     │     1 │
+│ it's    │     2 │
+└─────────┴───────┘
+```
+
 ## errors
 
 ### a name read_csv has not
@@ -360,4 +439,14 @@ Binder Error: Invalid named parameter "nope" for function read_csv
 ---
 ```output
 Binder Error: Invalid named parameter "delim" for function read_json
+```
+
+### a mark of more than one byte
+
+```x
+(sql-files "FROM read_csv('{F}quote.csv', quote = 'ab')")
+```
+---
+```output
+Invalid Input Error: The quote option cannot exceed a size of 1 byte.
 ```

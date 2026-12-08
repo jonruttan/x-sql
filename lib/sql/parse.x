@@ -1672,9 +1672,15 @@
           (pair (list (lit delete) table (first where)) (rest where))))
       (%sql-near ts))))
 
+; The options of a COPY that are a text, by their words, and the name a
+; function that reads a file has each under
+(def %sql-copy-text-options
+  (list (pair (list "DELIMITER" "DELIM" "SEP") "sep") (pair (list "NULLSTR") "nullstr")
+        (pair (list "QUOTE") "quote") (pair (list "ESCAPE") "escape") (pair (list "COMMENT") "comment")))
+
 ; One option of a COPY, TS at its name: FORMAT and a name, HEADER and
-; maybe true or false, DELIMITER (or DELIM, or SEP) and a text, or NULLSTR
-; and a text, as ((NAME VALUE) . tokens-left)
+; maybe true or false, or one of %sql-copy-text-options and a text, as
+; ((NAME VALUE) . tokens-left)
 (def %sql-copy-option
   (fn (_ ts)
     (match
@@ -1685,12 +1691,13 @@
           ((%sql-kw? (rest ts) "TRUE") (pair (list (lit header) #t) (rest (rest ts))))
           ((%sql-kw? (rest ts) "FALSE") (pair (list (lit header) #f) (rest (rest ts))))
           (#t (pair (list (lit header) #t) (rest ts)))))
-      ((and (List any? (fn (_ word) (%sql-word? ts word)) (list "DELIMITER" "DELIM" "SEP"))
-            (not (null? (rest ts))) (eq? (first (List second ts)) (lit str)))
-        (pair (list "sep" (list (lit str) (List second (List second ts)))) (rest (rest ts))))
-      ((and (%sql-word? ts "NULLSTR")
-            (not (null? (rest ts))) (eq? (first (List second ts)) (lit str)))
-        (pair (list "nullstr" (list (lit str) (List second (List second ts)))) (rest (rest ts))))
+      ((and (not (null? (rest ts))) (eq? (first (List second ts)) (lit str))
+            (List any? (fn (_ o) (List any? (fn (_ word) (%sql-word? ts word)) (first o)))
+                       %sql-copy-text-options))
+        (pair (list (rest (List find (fn (_ o) (List any? (fn (_ word) (%sql-word? ts word)) (first o)))
+                                     %sql-copy-text-options))
+                    (list (lit str) (List second (List second ts))))
+              (rest (rest ts))))
       ((null? ts) (%sql-near ts))
       (#t (error (Str8 str "Not implemented Error: the COPY option " (List second (first ts))))))))
 

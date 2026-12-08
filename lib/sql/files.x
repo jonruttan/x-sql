@@ -34,6 +34,7 @@
 (import x/codec/csv)
 (import x/codec/json)
 (import x/sys/file)
+(import x/core/doors char->int str-byte-ref)
 (import sql/lex sql-lex)
 (import sql/eval sql-cast sql-value-text sql-null? sql-numeric-type?)
 (import sql/parse sql-type-read)
@@ -147,6 +148,122 @@
       (pair (pair (lit varchar) ()) ())
       (pair (pair (lit varchar) text) (if plain (lit text) (%sql-kind text))))))
 
+; --- a CSV's marks ------------------------------------------------------------
+;
+; A CSV's quote, escape and comment marks are each one byte.  A field in
+; quotes holds the separator, a newline and the quote; the escape byte
+; makes the byte after it, a quote or another escape, part of the field,
+; and is the quote itself when none is said, so a quote is written twice.
+; A line that starts with the comment mark is no row, and a comment mark
+; later on a line, outside quotes, ends what the line holds.  A file read
+; with the quote and escape RFC 4180 has and no comment mark is read by
+; x-lang's Csv; with others, by a lexer made for them.
+
+; The mark OPTIONS gives under NAME: a text of one byte, nil when none is
+; given, and the empty text for none at all
+(def %sql-csv-mark
+  (fn (_ options name)
+    (let ((v (%sql-option-text (%sql-csv-option options name))))
+      (unless (or (null? v) (< (Str8 length v) 2))
+        (error (Str8 append "Invalid Input Error: The " name " option cannot exceed a size of 1 byte.")))
+      (unless (or (null? v) (= (Str8 length v) 0) (< (char->int (str-byte-ref v 0)) 128))
+        (error (Str8 append "Not implemented Error: a " name " mark that is not one byte below 128")))
+      v)))
+
+; Whether the mark M is one byte, and the byte
+(def %sql-csv-mark? (fn (_ m) (and (not (null? m)) (= (Str8 length m) 1))))
+(def %sql-csv-byte (fn (_ m) (char->int (str-byte-ref m 0))))
+
+; The bytes a plain field is made of: every one but those of HELD, as the
+; ranges a lexer's class is, the high bytes either way the engine hands
+; them over
+(def %sql-csv-plain
+  (fn (_ held)
+    ((fn (self lo acc)
+       (if (> lo 127) (List reverse (pair (pair -128 -1) (pair (pair 128 255) acc)))
+         (let ((next (List fold (fn (_ m b) (if (and (>= b lo) (< b m)) b m)) 128 held)))
+           (self (+ next 1) (if (> next lo) (pair (pair lo (- next 1)) acc) acc)))))
+     0 ())))
+
+; The lexer of a CSV whose separator is SEP, its quote Q, its escape E and
+; its comment mark C: a separator, a newline, a comment to the end of its
+; line, a quoted field, a run of plain bytes, and any other byte, which is
+; a quote with no quote to close it
+(def %sql-csv-lexer
+  (fn (_ sep q e c)
+    (let ((held (List append (list (%sql-csv-byte sep) 10 13)
+                             (if (%sql-csv-mark? q) (list (%sql-csv-byte q)) ())
+                             (if (%sql-csv-mark? c) (list (%sql-csv-byte c)) ()))))
+      (let ((plain (%sql-csv-plain held)))
+        (Lexer make
+          (List append
+            (list (Lexer table (lit sep) (list sep))
+                  (Lexer table (lit nl) (list "\n" "\r")))
+            (if (%sql-csv-mark? c) (list (Lexer until (lit comment) c "\n" (lit to-end))) ())
+            (if (%sql-csv-mark? q)
+              (list (Lexer quoted (lit q) (%sql-csv-byte q) (%sql-csv-byte q)
+                               (if (%sql-csv-mark? e) (%sql-csv-byte e) ())))
+              ())
+            (list (Lexer run (lit f) plain plain)
+                  (Lexer any (lit bad)))))))))
+
+; BODY, a quoted field's bytes inside its quotes, with each escape E and
+; the byte after it made that byte
+(def %sql-csv-unescaped
+  (fn (_ body e)
+    (if (not (%sql-csv-mark? e)) body
+      ((fn (self left acc)
+         (let ((at (Str8 index-of e left)))
+           (if (null? at) (Str8 join "" (List reverse (pair left acc)))
+             (self (Str8 sub (+ at 2) (Str8 length left) left)
+                   (pair (Str8 sub (+ at 1) 1 left) (pair (Str8 sub 0 at left) acc))))))
+       body ()))))
+
+; The rows of TEXT, a CSV whose separator is SEP, its quote Q, its escape E
+; and its comment mark C, each a list of its fields' texts.  A row ends at
+; LF, CRLF or a lone CR; a line that is all comment is no row.
+(def %sql-csv-marked
+  (fn (_ sep q e c text)
+    (let ((bad (fn (_ what) (error (Str8 append "Invalid Input Error: the CSV file has " what))))
+          (row-of (fn (_ field row) (List reverse (pair field row)))))
+      ((fn (self ts field kind row rows skip)
+         (if (null? ts)
+           (if (or skip (and (eq? kind (lit none)) (null? row))) (List reverse rows)
+             (List reverse (pair (row-of field row) rows)))
+           (let ((tag (first (first ts))) (tx (List second (first ts))))
+             (match
+               ((eq? tag (lit sep)) (self (rest ts) "" (lit none) (pair field row) rows skip))
+               ((eq? tag (lit nl))
+                 (self (if (and (str=? tx "\r") (not (null? (rest ts)))
+                                (eq? (first (List second ts)) (lit nl))
+                                (str=? (List second (List second ts)) "\n"))
+                         (rest (rest ts)) (rest ts))
+                       "" (lit none) () (if skip rows (pair (row-of field row) rows)) #f))
+               ((eq? tag (lit comment))
+                 (self (rest ts) field kind row rows (and (null? row) (eq? kind (lit none)))))
+               ((eq? tag (lit q))
+                 (match
+                   ((eq? kind (lit plain)) (bad "a quote inside a field that is not quoted"))
+                   ((eq? kind (lit quoted)) (bad "bytes after a closing quote"))
+                   (#t (self (rest ts)
+                             (%sql-csv-unescaped (Str8 sub 1 (- (Str8 length tx) 2) tx) e)
+                             (lit quoted) row rows skip))))
+               ((eq? tag (lit f))
+                 (if (eq? kind (lit quoted)) (bad "bytes after a closing quote")
+                   (self (rest ts) tx (lit plain) row rows skip)))
+               (#t (bad "a quote that is not closed"))))))
+       ((%sql-csv-lexer sep q e c) read-str text) "" (lit none) () () #f))))
+
+; The rows of TEXT, a CSV whose separator is SEP, read with the marks Q, E
+; and C, nil each for its own
+(def %sql-csv-rows
+  (fn (_ sep q e c text)
+    (let ((q (if (null? q) "\"" q)))
+      (let ((e (if (null? e) q e)))
+        (if (and (str=? q "\"") (str=? e "\"") (not (%sql-csv-mark? c)))
+          (Csv parse-by sep text)
+          (%sql-csv-marked sep q e c text))))))
+
 ; The names an option of a function that reads a CSV may have, and the
 ; one each is held under
 (def %sql-csv-options
@@ -155,7 +272,8 @@
         (pair "names" "names") (pair "column_names" "names")
         (pair "columns" "columns")
         (pair "types" "types") (pair "dtypes" "types") (pair "column_types" "types")
-        (pair "all_varchar" "all_varchar")))
+        (pair "all_varchar" "all_varchar")
+        (pair "quote" "quote") (pair "escape" "escape") (pair "comment" "comment")))
 
 ; The value OPTIONS has under NAME by any of its names; nil when none
 (def %sql-csv-option
@@ -206,16 +324,16 @@
                      (if (null? next) (Str8 length text) (self (+ at next 1) (- left 1))))))))
       (Str8 sub 0 (cut 0 n) text))))
 
-; The separator of TEXT: the one of %sql-separators that reads its first
-; lines as rows all of one width, the widest; a comma when none makes
-; more than one column
+; The separator of TEXT: the one of %sql-separators that READ, a function
+; of a separator and a text, reads its first lines with as rows all of one
+; width, the widest; a comma when none makes more than one column
 (def %sql-separator
-  (fn (_ text)
+  (fn (_ text read)
     (let ((head (%sql-lines-first text %sql-sniffed-lines)))
       (first
         (List fold
           (fn (_ best sep)
-            (let ((rows (guard (_ ()) (Csv parse-by sep head))))
+            (let ((rows (guard (_ ()) (read sep head))))
               (let ((width (if (null? rows) 0 (List length (first rows)))))
                 (if (and (> width (rest best))
                          (List all? (fn (_ row) (= (List length row) width)) rows))
@@ -526,10 +644,14 @@
             (columns (%sql-option-types (%sql-csv-option options "columns")))
             (types (%sql-option-types (%sql-csv-option options "types")))
             (given (let ((v (%sql-csv-option options "names")))
-                     (if (null? v) () (first (rest v))))))
+                     (if (null? v) () (first (rest v)))))
+            (read (let ((q (%sql-csv-mark options "quote"))
+                        (e (%sql-csv-mark options "escape"))
+                        (c (%sql-csv-mark options "comment")))
+                    (fn (_ sep text) (%sql-csv-rows sep q e c text)))))
         (unless (or (null? said) (= (Str8 length said) 1))
           (error "Not implemented Error: a separator of more or less than one byte"))
-        (let ((rows (Csv parse-by (if (null? said) (%sql-separator body) said) body)))
+        (let ((rows (read (if (null? said) (%sql-separator body read) said) body)))
           (when (null? rows) (error "Invalid Input Error: the CSV file is empty"))
           (let ((width (List length (first rows))))
             (unless (List all? (fn (_ row) (= (List length row) width)) rows)
@@ -640,23 +762,48 @@
         ((or (sql-numeric-type? t) (eq? t (lit boolean))) (sql-value-text v))
         (#t (Json emit (sql-value-text v)))))))
 
+; A CSV's FIELDS, each a text, as its line: with the quote Q and the escape
+; E, a field that holds the separator SEP, the quote or a newline is in
+; quotes, and in it the quote and the escape each have the escape before
+; them
+(def %sql-csv-line
+  (fn (_ sep q e fields)
+    (let ((quoted
+            (fn (_ f)
+              (if (or (not (%sql-csv-mark? q))
+                      (not (List any? (fn (_ m) (not (null? (Str8 index-of m f)))) (list sep q "\n" "\r"))))
+                f
+                (let ((escaped (if (or (not (%sql-csv-mark? e)) (str=? e q)) f
+                                 (Str8 replace e (Str8 append e e) f))))
+                  (Str8 append q
+                    (if (%sql-csv-mark? e) (Str8 replace q (Str8 append e q) escaped) escaped)
+                    q))))))
+      (Str8 append (Str8 join sep (List map quoted fields)) "\n"))))
+
 ; A result as a file's text.  HEADER says whether a CSV's first line names
 ; its columns, and OPTIONS its separator and the text a NULL is written
-; as, a comma and nothing when they do not.
+; as, a comma and nothing when they do not.  With a QUOTE or an ESCAPE
+; said, the other is a double quote, as DuckDB has it.
 (def-class SqlWriter ()
   (static
     (method csv (self result header options)
-      (let ((sep (%sql-option-text (%sql-csv-option options "sep")))
-            (nullstr (%sql-option-text (%sql-csv-option options "nullstr"))))
-        (Csv emit-by (if (null? sep) "," sep)
-          (List append
-            (if header (list (first result)) ())
-            (List map
-              (fn (_ row)
-                (List map
-                  (fn (_ v) (if (sql-null? v) (if (null? nullstr) "" nullstr) (sql-value-text v)))
-                  row))
-              (List third result))))))
+      (let ((sep (let ((v (%sql-option-text (%sql-csv-option options "sep")))) (if (null? v) "," v)))
+            (nullstr (%sql-option-text (%sql-csv-option options "nullstr")))
+            (q (%sql-csv-mark options "quote"))
+            (e (%sql-csv-mark options "escape")))
+        (let ((rows (List append
+                      (if header (list (first result)) ())
+                      (List map
+                        (fn (_ row)
+                          (List map
+                            (fn (_ v) (if (sql-null? v) (if (null? nullstr) "" nullstr) (sql-value-text v)))
+                            row))
+                        (List third result)))))
+          (if (and (null? q) (null? e))
+            (Csv emit-by sep rows)
+            (Str8 join ""
+              (List map (fn (_ row) (%sql-csv-line sep (if (null? q) "\"" q) (if (null? e) "\"" e) row))
+                        rows))))))
     ; An object a line
     (method json (self result header options)
       (Str8 join ""

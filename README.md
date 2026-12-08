@@ -139,8 +139,13 @@ What is built:
   all one of those are text, where DuckDB has a JSON type. A CSV's
   separator is found, a comma, a semicolon, a tab or a bar. `read_csv`
   and `read_json`; `read_csv` takes `delim` (or `sep`), `header`,
-  `skip`, `nullstr`, `names`, `columns`, `types` and `all_varchar`, as
-  `read_csv('f.csv', delim = ';', header = false)`. `FROM
+  `skip`, `nullstr`, `names`, `columns`, `types`, `all_varchar`, and
+  the marks `quote`, `escape` and `comment`, each one byte, as
+  `read_csv('f.csv', delim = ';', header = false)`. A quote that is
+  said, other than the double quote, is escaped by itself written twice
+  unless `escape` says another byte; a line that starts with the comment
+  mark is no row, and the mark later on a line ends what the line
+  holds. `FROM
   'people.parquet'` and `read_parquet`: a Parquet file of flat columns
   (`lib/sql/parquet.x`), its pages plain, dictionary encoded, as differences
   or as split streams, as they are or in gzip, its columns in DuckDB's types for what the file says
@@ -158,8 +163,8 @@ What is built:
   running the statement the file keeps for it. `COPY table TO 'file'`, `COPY
   (SELECT ...) TO 'file'` and `COPY table FROM 'file'`, as CSV or as
   JSON, an object a line, a list written as an array and a struct as an
-  object; `COPY` takes `DELIMITER` (or `SEP`) and `NULLSTR` beside
-  `FORMAT` and `HEADER`.
+  object; `COPY` takes `DELIMITER` (or `SEP`), `NULLSTR`, `QUOTE`,
+  `ESCAPE` and, reading, `COMMENT` beside `FORMAT` and `HEADER`.
 - **Subqueries.** A select statement in parentheses for its one value,
   after `[NOT] IN`, after `[NOT] EXISTS`, and as a table of a `FROM`;
   `WITH name AS (...)`, with the columns named after the name if
@@ -232,9 +237,8 @@ answered differently.
 
 In this order:
 
-1. DuckDB's friendlier forms: a CSV's quote, escape and comment marks; a
-   Parquet file's Snappy and Zstandard pages, its nested columns and its
-   texts written by their shared starts.
+1. DuckDB's friendlier forms: a Parquet file's Snappy and Zstandard
+   pages, its nested columns and its texts written by their shared starts.
 2. The servers the rest of the way: a certificate authority of one's own for
    `verify-full`.
 3. Writing a SQLite file the rest of the way: `UPDATE`, `DELETE`, `CREATE`
