@@ -6,7 +6,9 @@ A Parquet file's name in a `FROM`, and `read_parquet`, read it as a table
 they are or in Snappy or gzip, and its columns in the types the file says.
 `sql-files` is the harness's: a case's statements with `{F}` in them as
 the bundle's `tests/fixtures/`.  The files were written by DuckDB, with
-`tests/fixtures/make-parquet.sh`.
+`tests/fixtures/make-parquet.sh`, but for `delta-byte-array.parquet`, an
+encoding DuckDB reads and does not write, which
+`tests/fixtures/make-delta-byte-array.py` writes.
 
 Expected output is DuckDB 2.0.1's own, taken from `duckdb -no-agent -c`, unless a case says otherwise.
 
@@ -269,6 +271,46 @@ Pages of the second kind, as DuckDB writes them with `PARQUET_VERSION V2`.
 ├──────────────┼─────────────┼──────────────────────┼───────────┼────────┼──────────┼─────────┼───────────┤
 │          300 │ 44850134550 │ 23021717920255072013 │   -283950 │  13492 │ 4975.125 │ 11212.5 │ k99       │
 └──────────────┴─────────────┴──────────────────────┴───────────┴────────┴──────────┴─────────┴───────────┘
+```
+
+### texts written by the start each shares with the one before
+
+The `url` column is two pages, the second starting again from no text
+before it; `tag` has NULLs, the empty text, and texts that share nothing.
+
+```x
+(sql-files "SELECT n, url, tag FROM '{F}delta-byte-array.parquet' WHERE n IN (0, 1, 3, 25, 149, 150, 151, 299) ORDER BY n")
+```
+---
+```output
+┌───────┬─────────────────────────────────┬─────────┐
+│   n   │               url               │   tag   │
+│ int32 │             varchar             │ varchar │
+├───────┼─────────────────────────────────┼─────────┤
+│     0 │ https://example.org/items/00000 │ NULL    │
+│     1 │ https://example.org/items/00001 │ tag-0   │
+│     3 │ https://example.org/items/00003 │ other-3 │
+│    25 │ https://example.org/items/00025 │         │
+│   149 │ https://example.org/items/00149 │ tag-14  │
+│   150 │ https://example.org/items/00150 │         │
+│   151 │ https://example.org/items/00151 │ tag-15  │
+│   299 │ https://example.org/items/00299 │ tag-29  │
+└───────┴─────────────────────────────────┴─────────┘
+```
+
+### every text written by its shared start is read
+
+```x
+(sql-files "SELECT count(*), count(tag), count(DISTINCT url), sum(length(url)), sum(length(tag)), max(tag) FROM '{F}delta-byte-array.parquet'")
+```
+---
+```output
+┌──────────────┬────────────┬─────────────────────┬──────────────────┬──────────────────┬──────────┐
+│ count_star() │ count(tag) │ count(DISTINCT url) │ sum(length(url)) │ sum(length(tag)) │ max(tag) │
+│    int64     │   int64    │        int64        │      int128      │      int128      │ varchar  │
+├──────────────┼────────────┼─────────────────────┼──────────────────┼──────────────────┼──────────┤
+│          300 │        257 │                 300 │             9300 │             1477 │ tag-9    │
+└──────────────┴────────────┴─────────────────────┴──────────────────┴──────────────────┴──────────┘
 ```
 
 ## parquet refused
