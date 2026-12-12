@@ -16,17 +16,22 @@
 #   types.parquet         a column of every type read, a row of NULLs,
 #                         pages as they are
 #   types-gzip.parquet    the same table, its pages in gzip
-#   types-snappy.parquet  the same table in Snappy, which is refused by name
+#   types-snappy.parquet  the same table, its pages in Snappy
+#   types-zstd.parquet    the same table in Zstandard, which is refused by name
 #   many.parquet          a dictionary page and the numbers of its values,
 #                         a column that holds no NULL, a FLOAT
 #   groups.parquet        three row groups
 #   v2.parquet            pages of the second kind: whole numbers as their
 #                         differences, some too wide for a machine number,
 #                         texts as their lengths, floats split into streams
+#   snappy.parquet        v2.parquet's table in pages of the first kind, in
+#                         Snappy, long enough for copies of what is written
+#   v2-snappy.parquet     v2.parquet's table, its pages in Snappy
 
 set -eu
 cd "$(dirname "$0")"
-rm -f types.parquet types-gzip.parquet types-snappy.parquet many.parquet groups.parquet v2.parquet
+rm -f types.parquet types-gzip.parquet types-snappy.parquet types-zstd.parquet many.parquet groups.parquet v2.parquet \
+  snappy.parquet v2-snappy.parquet
 
 duckdb -no-agent <<'SQL'
 CREATE TABLE t AS SELECT * FROM (VALUES
@@ -38,6 +43,7 @@ CREATE TABLE t AS SELECT * FROM (VALUES
 COPY t TO 'types.parquet' (FORMAT parquet, COMPRESSION uncompressed);
 COPY t TO 'types-gzip.parquet' (FORMAT parquet, COMPRESSION gzip);
 COPY t TO 'types-snappy.parquet' (FORMAT parquet, COMPRESSION snappy);
+COPY t TO 'types-zstd.parquet' (FORMAT parquet, COMPRESSION zstd);
 
 CREATE TABLE m (n INTEGER NOT NULL, colour VARCHAR NOT NULL, w FLOAT, flag BOOLEAN NOT NULL);
 INSERT INTO m SELECT x, ['red','green','blue'][1 + x % 3], CASE WHEN x % 5 = 0 THEN NULL ELSE (x / 4)::FLOAT END, x % 2 = 0 FROM range(0, 40) r(x);
@@ -46,13 +52,15 @@ COPY m TO 'many.parquet' (FORMAT parquet, COMPRESSION uncompressed);
 COPY (SELECT x::INTEGER AS n, (x % 7)::SMALLINT AS k FROM range(0, 4100) r(x))
   TO 'groups.parquet' (FORMAT parquet, COMPRESSION gzip, ROW_GROUP_SIZE 2048);
 
-COPY (SELECT x::INTEGER AS n, (x * 1000003)::BIGINT AS big,
-             ((hash(x) // 2)::BIGINT - 4611686018427387904) * (CASE WHEN x % 2 = 0 THEN 1 ELSE -1 END) AS edge,
-             (100 - x * 7)::INTEGER AS down,
-             'k' || x AS uniq,
-             CASE WHEN x % 9 = 0 THEN NULL ELSE (x / 8)::DOUBLE END AS f,
-             (x / 4)::FLOAT AS g,
-             CASE WHEN x % 11 = 0 THEN NULL ELSE x - 100 END AS m
-      FROM range(0, 300) r(x))
-  TO 'v2.parquet' (FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION V2);
+CREATE TABLE v AS SELECT x::INTEGER AS n, (x * 1000003)::BIGINT AS big,
+                   ((hash(x) // 2)::BIGINT - 4611686018427387904) * (CASE WHEN x % 2 = 0 THEN 1 ELSE -1 END) AS edge,
+                   (100 - x * 7)::INTEGER AS down,
+                   'k' || x AS uniq,
+                   CASE WHEN x % 9 = 0 THEN NULL ELSE (x / 8)::DOUBLE END AS f,
+                   (x / 4)::FLOAT AS g,
+                   CASE WHEN x % 11 = 0 THEN NULL ELSE x - 100 END AS m
+            FROM range(0, 300) r(x);
+COPY v TO 'v2.parquet' (FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION V2);
+COPY v TO 'snappy.parquet' (FORMAT parquet, COMPRESSION snappy);
+COPY v TO 'v2-snappy.parquet' (FORMAT parquet, COMPRESSION snappy, PARQUET_VERSION V2);
 SQL

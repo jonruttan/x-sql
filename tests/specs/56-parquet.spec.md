@@ -3,7 +3,7 @@
 
 A Parquet file's name in a `FROM`, and `read_parquet`, read it as a table
 (`lib/sql/parquet.x`): its footer, its pages plain or by a dictionary, as
-they are or in gzip, and its columns in the types the file says.
+they are or in Snappy or gzip, and its columns in the types the file says.
 `sql-files` is the harness's: a case's statements with `{F}` in them as
 the bundle's `tests/fixtures/`.  The files were written by DuckDB, with
 `tests/fixtures/make-parquet.sh`.
@@ -34,6 +34,23 @@ Expected output is DuckDB 2.0.1's own, taken from `duckdb -no-agent -c`, unless 
 
 ```x
 (sql-files "SELECT i, name, day, price FROM '{F}types-gzip.parquet' WHERE i IS NOT NULL ORDER BY i DESC")
+```
+---
+```output
+┌───────┬─────────┬────────────┬───────────────┐
+│   i   │  name   │    day     │     price     │
+│ int32 │ varchar │    date    │ decimal(10,2) │
+├───────┼─────────┼────────────┼───────────────┤
+│     4 │ ann     │ 2000-02-29 │   99999999.99 │
+│     2 │ bob     │ 1969-12-31 │         -0.05 │
+│     1 │ ann     │ 2024-01-02 │         12.34 │
+└───────┴─────────┴────────────┴───────────────┘
+```
+
+### Snappy pages hold the same
+
+```x
+(sql-files "SELECT i, name, day, price FROM '{F}types-snappy.parquet' WHERE i IS NOT NULL ORDER BY i DESC")
 ```
 ---
 ```output
@@ -224,18 +241,48 @@ Pages of the second kind, as DuckDB writes them with `PARQUET_VERSION V2`.
 └──────────┴──────────┴─────────┘
 ```
 
+### Snappy pages long enough to copy what they hold are read whole
+
+```x
+(sql-files "SELECT count(*), sum(big), sum(edge), sum(down), sum(m), sum(f), sum(g), max(uniq) FROM '{F}snappy.parquet'")
+```
+---
+```output
+┌──────────────┬─────────────┬──────────────────────┬───────────┬────────┬──────────┬─────────┬───────────┐
+│ count_star() │  sum(big)   │      sum(edge)       │ sum(down) │ sum(m) │  sum(f)  │ sum(g)  │ max(uniq) │
+│    int64     │   int128    │        int128        │  int128   │ int128 │  double  │ double  │  varchar  │
+├──────────────┼─────────────┼──────────────────────┼───────────┼────────┼──────────┼─────────┼───────────┤
+│          300 │ 44850134550 │ 23021717920255072013 │   -283950 │  13492 │ 4975.125 │ 11212.5 │ k99       │
+└──────────────┴─────────────┴──────────────────────┴───────────┴────────┴──────────┴─────────┴───────────┘
+```
+
+### pages of the second kind in Snappy
+
+```x
+(sql-files "SELECT count(*), sum(big), sum(edge), sum(down), sum(m), sum(f), sum(g), max(uniq) FROM '{F}v2-snappy.parquet'")
+```
+---
+```output
+┌──────────────┬─────────────┬──────────────────────┬───────────┬────────┬──────────┬─────────┬───────────┐
+│ count_star() │  sum(big)   │      sum(edge)       │ sum(down) │ sum(m) │  sum(f)  │ sum(g)  │ max(uniq) │
+│    int64     │   int128    │        int128        │  int128   │ int128 │  double  │ double  │  varchar  │
+├──────────────┼─────────────┼──────────────────────┼───────────┼────────┼──────────┼─────────┼───────────┤
+│          300 │ 44850134550 │ 23021717920255072013 │   -283950 │  13492 │ 4975.125 │ 11212.5 │ k99       │
+└──────────────┴─────────────┴──────────────────────┴───────────┴────────┴──────────┴─────────┴───────────┘
+```
+
 ## parquet refused
 
 These are x-sql's own: DuckDB reads each.
 
-### a file in Snappy is refused by the compression's name
+### a file in Zstandard is refused by the compression's name
 
 ```x
-(sql-files "FROM '{F}types-snappy.parquet'")
+(sql-files "FROM '{F}types-zstd.parquet'")
 ```
 ---
 ```output
-Not implemented Error: a Parquet file compressed with SNAPPY
+Not implemented Error: a Parquet file compressed with ZSTD
 ```
 
 ### a file that is not Parquet says so
