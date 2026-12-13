@@ -146,11 +146,11 @@ What is built:
   unless `escape` says another byte; a line that starts with the comment
   mark is no row, and the mark later on a line ends what the line
   holds. `FROM
-  'people.parquet'` and `read_parquet`: a Parquet file of flat columns
-  (`lib/sql/parquet.x`), its pages plain, dictionary encoded, as differences,
+  'people.parquet'` and `read_parquet`: a Parquet file
+  (`lib/sql/parquet.x`), its columns flat or inside lists and structs, its pages plain, dictionary encoded, as differences,
   as texts by their shared starts or as split streams, as they are or in Snappy or gzip, its columns in DuckDB's types for what the file says
-  they are; a nested column, another compression and another encoding
-  are refused by name. `ATTACH 'file.db' AS shop` names a SQLite database file, whose
+  they are; a map, another compression and another encoding are refused
+  by name. `ATTACH 'file.db' AS shop` names a SQLite database file, whose
   tables are then `shop.customers`, in `.tables` and `.schema` too, until
   `DETACH shop`; `sqlite_scan('file.db', 'table')` is one table of such
   a file with nothing attached. A session opened on a file, by `x -l sql --
@@ -237,8 +237,8 @@ answered differently.
 
 In this order:
 
-1. DuckDB's friendlier forms: a Parquet file's Zstandard pages and its
-   nested columns.
+1. DuckDB's friendlier forms: a Parquet file's Zstandard pages, once an
+   x-lang release carries its decoder.
 2. The servers the rest of the way: a certificate authority of one's own for
    `verify-full`.
 3. Writing a SQLite file the rest of the way: `UPDATE`, `DELETE`, `CREATE`

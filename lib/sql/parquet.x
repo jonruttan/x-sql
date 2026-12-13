@@ -9,8 +9,7 @@
 ; A Parquet file is its columns' values in pages, row group by row group,
 ; and after them a footer that says where each is and what it holds.  The
 ; footer and each page's header are Thrift structs in the compact
-; protocol.  What is read here is a file of flat columns: every column a
-; value or a NULL to a row, none a list or a struct.
+; protocol.
 ;
 ; A page's values are plain, each as its type writes it; numbers of a
 ; dictionary page's values; whole numbers as the differences between
@@ -22,8 +21,12 @@
 ; file's types are DuckDB's for them: an INT32 said to be a date is a
 ; DATE, a BYTE_ARRAY said to be text a VARCHAR and one not said a BLOB.
 ;
-; What is not read is refused by name: a nested column, another
-; compression, another encoding, a type the engine has not.
+; A column may be inside lists and structs, to any depth: its levels say
+; at which list each value repeats and how deep it is defined, and the
+; values of the column at the top are made from them, as DuckDB's LIST and
+; STRUCT.  What is not read is refused by name: a map, a list written in
+; another form, another compression, another encoding, a type the engine
+; has not.
 
 (module sql/parquet)
 (import x/type/list)
@@ -319,6 +322,13 @@
 (def %pq-logical-bson 13)
 (def %pq-logical-uuid 14)
 (def %pq-logical-float16 15)
+
+; What says a group is a map or a list: a converted type, a logical type
+(def %pq-converted-map 1)
+(def %pq-converted-map-key-value 2)
+(def %pq-converted-list 3)
+(def %pq-logical-map 2)
+(def %pq-logical-list 3)
 
 ; A time unit's numbers: thousandths, millionths and billionths of a second
 (def %pq-millis 1)
@@ -702,10 +712,51 @@
 (def %pq-present
   (fn (_ levels) (List fold (fn (_ acc l) (int+ acc l)) 0 levels)))
 
+; How many bits a level up to MOST takes
+(def %pq-level-width
+  (fn (self most) (if (int< most 1) 0 (int+ 1 (self (int>> most 1))))))
+
+; N levels up to MOST at AT, behind their length, as (LEVELS . the place
+; after them); none written when MOST is 0, every one of them 0
+(def %pq-levels-behind
+  (fn (_ buf at most n)
+    (if (int< most 1) (pair (List map (fn (_ i) 0) (List range 0 n)) at)
+      (let ((length (%pq-uint buf at 4)))
+        (pair (%pq-runs buf (int+ at 4) (int+ (int+ at 4) length) (%pq-level-width most) n)
+              (int+ (int+ at 4) length))))))
+
+; The same, LENGTH bytes of them at AT, as a page of the second kind has them
+(def %pq-levels-at
+  (fn (_ buf at length most n)
+    (if (int< most 1) (List map (fn (_ i) 0) (List range 0 n))
+      (%pq-runs buf at (int+ at length) (%pq-level-width most) n))))
+
+; A nested column's entries, each (REPEATED DEFINED VALUE): REPS and DEFS
+; its levels, VALUES those whose level is the column's whole depth, MOST
+(def %pq-entries
+  (fn (_ reps defs values most)
+    ((fn (self reps defs values acc)
+       (match
+         ((null? defs) (List reverse acc))
+         ((int= (first defs) most)
+           (self (rest reps) (rest defs) (rest values)
+                 (pair (list (first reps) (first defs) (first values)) acc)))
+         (#t (self (rest reps) (rest defs) values
+                   (pair (list (first reps) (first defs) ()) acc)))))
+     reps defs values ())))
+
+; How many of DEFS are as deep as MOST
+(def %pq-reaching
+  (fn (_ defs most)
+    (List fold (fn (_ acc d) (if (int= d most) (int+ acc 1) acc)) 0 defs)))
+
 ; A data page's values, a NULL among them where there is one.  The page is
 ; SIZE bytes at AT, HEADER its DataPageHeader: the levels behind their
 ; length when the column may hold a NULL, then the values, all of it
-; compressed as one.
+; compressed as one.  LEVELS is whether the column may hold a NULL, or
+; for a column inside a list or a struct (MOST-REPEATED . MOST-DEFINED),
+; and then the page is its entries: the levels each repeats and is
+; defined at, the repeated first, then the values.
 (def %pq-page
   (fn (_ buf at size header codec column optional dict)
     (let ((page (%pq-decompressed buf at size codec))
@@ -713,23 +764,32 @@
       (let ((data (first page)) (from (rest page)))
         (let ((end (if (= codec %pq-uncompressed) (int+ at size)
                      (int+ from (%pq-field header 0)))))
-          (if optional
-            (let ((length (%pq-uint data from 4)))
-              (let ((levels (%pq-runs data (int+ from 4) (int+ (int+ from 4) length) 1 n)))
-                (%pq-with-nulls levels
-                  (%pq-page-values data (int+ (int+ from 4) length) end (%pq-field header 2)
-                                   (%pq-present levels) column dict))))
-            (%pq-page-values data from end (%pq-field header 2) n column dict)))))))
+          (match
+            ((pair? optional)
+              (let ((reps (%pq-levels-behind data from (first optional) n)))
+                (let ((defs (%pq-levels-behind data (rest reps) (rest optional) n)))
+                  (%pq-entries (first reps) (first defs)
+                    (%pq-page-values data (rest defs) end (%pq-field header 2)
+                                     (%pq-reaching (first defs) (rest optional)) column dict)
+                    (rest optional)))))
+            (optional
+              (let ((length (%pq-uint data from 4)))
+                (let ((levels (%pq-runs data (int+ from 4) (int+ (int+ from 4) length) 1 n)))
+                  (%pq-with-nulls levels
+                    (%pq-page-values data (int+ (int+ from 4) length) end (%pq-field header 2)
+                                     (%pq-present levels) column dict)))))
+            (#t (%pq-page-values data from end (%pq-field header 2) n column dict))))))))
 
 ; The same of a page of the second kind, HEADER its DataPageHeaderV2: the
-; levels are as they are, their lengths in the header, and only the
-; values after them compressed, when the header does not say they are not
+; levels are as they are, the repeated then the defined, their lengths in
+; the header, and only the values after them compressed, when the header
+; does not say they are not
 (def %pq-page-v2
   (fn (_ buf at size header codec column optional dict)
     (let ((n (%pq-field header 1))
           (skip (int+ (%pq-field header 5) (%pq-field header 6)))
           (packed (not (eq? (%pq-field header 7) #f))))
-      (let ((levels (if optional
+      (let ((levels (if (and optional (not (pair? optional)))
                       (%pq-runs buf (int+ at (%pq-field header 6)) (int+ at skip) 1 n)
                       ()))
             (page (%pq-decompressed buf (int+ at skip) (int- size skip)
@@ -737,12 +797,21 @@
         (let ((end (if (and packed (not (= codec %pq-uncompressed)))
                      (int+ (rest page) (int- (%pq-field header 0) skip))
                      (int+ at size))))
-          (if optional
-            (%pq-with-nulls levels
-              (%pq-page-values (first page) (rest page) end (%pq-field header 4)
-                               (%pq-present levels) column dict))
-            (%pq-page-values (first page) (rest page) end (%pq-field header 4)
-                             n column dict)))))))
+          (match
+            ((pair? optional)
+              (let ((reps (%pq-levels-at buf at (%pq-field header 6) (first optional) n))
+                    (defs (%pq-levels-at buf (int+ at (%pq-field header 6)) (%pq-field header 5)
+                                         (rest optional) n)))
+                (%pq-entries reps defs
+                  (%pq-page-values (first page) (rest page) end (%pq-field header 4)
+                                   (%pq-reaching defs (rest optional)) column dict)
+                  (rest optional))))
+            (optional
+              (%pq-with-nulls levels
+                (%pq-page-values (first page) (rest page) end (%pq-field header 4)
+                                 (%pq-present levels) column dict)))
+            (#t (%pq-page-values (first page) (rest page) end (%pq-field header 4)
+                                 n column dict))))))))
 
 ; --- a column of a row group -------------------------------------------------
 
@@ -789,6 +858,118 @@
                    (#t (self (+ body size) left dict pages))))))))
        start (%pq-field meta 5) () ()))))
 
+; --- columns inside lists and structs ----------------------------------------
+
+; The node of the schema that SCHEMA starts with, the elements after it in
+; their order, and the number of the column after its own: (NODE SCHEMA
+; LEAF).  DEF and REP are the levels of the node above it, LEAF the number
+; of its first column.  A node is one of
+;   (leaf NAME TYPE DEF REP NUMBER (PHYSICAL LENGTH CONVERT))
+;   (struct NAME TYPE DEF REP CHILDREN)
+;   (list NAME TYPE DEF REP ELEMENT)
+; DEF the level a value of it is defined at; for a list REP the level its
+; elements repeat at.  A list is written as DuckDB and the format's own
+; rules write it: a group said to be a list, holding one repeated group,
+; holding the element.
+(def %pq-node
+  (fn (self buf schema def rep leaf)
+    (let ((e (first schema)))
+      (let ((children (%pq-field e 5)) (repeats (%pq-field e 3))
+            (converted (%pq-field e 6)) (logical (%pq-field e 10))
+            (name (%pq-name buf (%pq-field e 4))))
+        (let ((kind (if (null? logical) () (first (first logical))))
+              (d (if (and (not (null? repeats)) (= repeats %pq-optional)) (int+ def 1) def)))
+          (match
+            ((and (not (null? repeats)) (= repeats %pq-repeated))
+              (error "Not implemented Error: a Parquet column repeated outside a list"))
+            ((or (null? children) (< children 1))
+              (let ((type (%pq-column-type e)))
+                (list (list (lit leaf) name (first type) d rep leaf
+                            (list (%pq-field e 1) (%pq-field e 2) (rest type)))
+                      (rest schema) (int+ leaf 1))))
+            ((or (and (not (null? converted))
+                      (or (= converted %pq-converted-map) (= converted %pq-converted-map-key-value)))
+                 (and (not (null? kind)) (= kind %pq-logical-map)))
+              (error "Not implemented Error: a Parquet column of maps"))
+            ((or (and (not (null? converted)) (= converted %pq-converted-list))
+                 (and (not (null? kind)) (= kind %pq-logical-list)))
+              (let ((group (if (null? (rest schema)) () (first (rest schema)))))
+                (unless (and (= children 1) (not (null? group))
+                             (not (null? (%pq-field group 3)))
+                             (= (%pq-field group 3) %pq-repeated)
+                             (not (null? (%pq-field group 5))) (= (%pq-field group 5) 1))
+                  (error "Not implemented Error: a Parquet list written in another form"))
+                (let ((held (self buf (rest (rest schema)) (int+ d 1) (int+ rep 1) leaf)))
+                  (let ((element (first held)))
+                    (list (list (lit list) name (list (lit list) (List third element))
+                                d (int+ rep 1) element)
+                          (List second held) (List third held))))))
+            (#t
+              ((fn (more n schema leaf acc)
+                 (if (int< n 1)
+                   (let ((fields (List reverse acc)))
+                     (list (list (lit struct) name
+                                 (pair (lit struct)
+                                       (List map (fn (_ f) (list (List second f) (List third f)))
+                                                 fields))
+                                 d rep fields)
+                           schema leaf))
+                   (let ((held (self buf schema d rep leaf)))
+                     (more (int- n 1) (List second held) (List third held)
+                           (pair (first held) acc)))))
+               children (rest schema) leaf ()))))))))
+
+; The nodes of SCHEMA, the footer's list of elements, under its root
+(def %pq-nodes
+  (fn (_ buf schema)
+    ((fn (self schema leaf acc)
+       (if (null? schema) (List reverse acc)
+         (let ((held (%pq-node buf schema 0 0 leaf)))
+           (self (List second held) (List third held) (pair (first held) acc)))))
+     (rest schema) 0 ())))
+
+; The leaves under NODE, in their order
+(def %pq-leaves
+  (fn (self node)
+    (match
+      ((eq? (first node) (lit leaf)) (list node))
+      ((eq? (first node) (lit list)) (self (List ref 5 node)))
+      (#t (List fold (fn (_ acc child) (List append acc (self child))) ()
+                     (List ref 5 node))))))
+
+; ENTRIES in runs, one where an entry repeats at LEVEL or above it
+(def %pq-split
+  (fn (_ entries level)
+    (List reverse
+      (List map (fn (_ run) (List reverse run))
+        (List fold
+          (fn (_ acc e)
+            (if (and (not (null? acc)) (int< level (first e)))
+              (pair (pair e (first acc)) (rest acc))
+              (pair (list e) acc)))
+          () entries)))))
+
+; The value of NODE that GROUPS hold, the entries of each of its leaves for
+; it, as sql/eval holds it: a list boxed, a struct its fields in order
+(def %pq-assembled
+  (fn (self node groups)
+    (let ((e (first (first groups))) (def (List ref 3 node)))
+      (match
+        ((eq? (first node) (lit leaf)) (if (int= (List second e) def) (List third e) ()))
+        ((int< (List second e) def) ())
+        ((eq? (first node) (lit struct))
+          ((fn (more children groups acc)
+             (if (null? children) (List reverse acc)
+               (let ((n (List length (%pq-leaves (first children)))))
+                 (more (rest children) (List drop n groups)
+                       (pair (self (first children) (List take n groups)) acc)))))
+           (List ref 5 node) groups ()))
+        ((int= (List second e) def) (list ()))
+        (#t
+          (list (List map (fn (_ each) (self (List ref 5 node) each))
+                          (List transpose
+                            (List map (fn (_ g) (%pq-split g (List ref 4 node))) groups)))))))))
+
 ; --- the file ----------------------------------------------------------------
 
 ; What a Parquet file starts and ends with, what one encrypted ends with,
@@ -807,24 +988,10 @@
       (error "Invalid Input Error: the file is not a Parquet file"))
     (first (%pq-struct buf (- size %pq-tail (%pq-uint buf (- size %pq-tail) 4))))))
 
-; The columns of SCHEMA, the footer's list of elements, the first the
-; root: each (NAME TYPE OPTIONAL PHYSICAL LENGTH CONVERT)
-(def %pq-columns
-  (fn (_ buf schema)
-    (List map
-      (fn (_ e)
-        (let ((children (%pq-field e 5)) (repeats (%pq-field e 3)))
-          (when (or (and (not (null? children)) (> children 0))
-                    (and (not (null? repeats)) (= repeats %pq-repeated)))
-            (error "Not implemented Error: a Parquet file with a nested column"))
-          (let ((type (%pq-column-type e)))
-            (list (%pq-name buf (%pq-field e 4)) (first type)
-                  (and (not (null? repeats)) (= repeats %pq-optional))
-                  (%pq-field e 1) (%pq-field e 2) (rest type)))))
-      (rest schema))))
-
 ; The table the Parquet file at PATH is: (NAMES TYPES ROWS), each row a
-; list of sql/eval's values.  It takes no option.
+; list of sql/eval's values.  It takes no option.  A column at the top is
+; read as it is; one inside a list or a struct as its entries, which make
+; each row's value of the column at the top they are in.
 (def sql-parquet-read
   (fn (_ path options)
     (unless (null? options)
@@ -833,25 +1000,35 @@
     (let ((buf (File read-all path))
           (size (Assoc get (lit size) (File stat path))))
       (let ((footer (%pq-footer buf size)))
-        (let ((columns (%pq-columns buf (%pq-field footer 2)))
+        (let ((nodes (%pq-nodes buf (%pq-field footer 2)))
               (groups (%pq-field footer 4)))
-          (let ((values
-                  (List map
-                    (fn (_ column i)
-                      (List map (fn (_ v) (pair (List second column) v))
-                        (List fold
-                          (fn (_ acc group)
-                            (let ((chunk (List ref i (%pq-field group 1))))
-                              (unless (null? (%pq-field chunk 1))
-                                (error "Not implemented Error: a Parquet file whose columns are in other files"))
-                              (List append acc
-                                (%pq-chunk buf (%pq-field chunk 3) (List drop 3 column)
-                                           (List third column)))))
-                          () groups)))
-                    columns (List range 0 (List length columns)))))
-            (list (List map first columns)
-                  (List map (fn (_ c) (List second c)) columns)
-                  (if (or (null? values) (null? (first values))) ()
-                    (List transpose values)))))))))
+          (let ((chunks
+                  (fn (_ leaf levels)
+                    (List fold
+                      (fn (_ acc group)
+                        (let ((chunk (List ref (List ref 5 leaf) (%pq-field group 1))))
+                          (unless (null? (%pq-field chunk 1))
+                            (error "Not implemented Error: a Parquet file whose columns are in other files"))
+                          (List append acc
+                            (%pq-chunk buf (%pq-field chunk 3) (List ref 6 leaf) levels))))
+                      () groups))))
+            (let ((values
+                    (List map
+                      (fn (_ node)
+                        (List map (fn (_ v) (pair (List third node) v))
+                          (if (eq? (first node) (lit leaf))
+                            (chunks node (int= (List ref 3 node) 1))
+                            (List map (fn (_ row) (%pq-assembled node row))
+                              (List transpose
+                                (List map
+                                  (fn (_ leaf)
+                                    (%pq-split (chunks leaf (pair (List ref 4 leaf) (List ref 3 leaf)))
+                                               0))
+                                  (%pq-leaves node)))))))
+                      nodes)))
+              (list (List map (fn (_ n) (List second n)) nodes)
+                    (List map (fn (_ n) (List third n)) nodes)
+                    (if (or (null? values) (null? (first values))) ()
+                      (List transpose values))))))))))
 
 (provide sql/parquet sql-parquet-read)

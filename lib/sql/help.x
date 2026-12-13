@@ -125,7 +125,7 @@
     (list "files" "CSV, JSON and Parquet files as tables, and tables as files."
       (list "FROM 'people.csv'               a file's name is a table"
             "FROM 'people.json'              an array of objects, or an object a line"
-            "FROM 'people.parquet'           a Parquet file of flat columns, its pages"
+            "FROM 'people.parquet'           a Parquet file, its lists and structs too, its pages"
             "                                plain, Snappy or gzip, in the types the file says"
             "read_csv('file')  read_json('file')  read_parquet('file')"
             "                                the same, whatever the name ends in"
