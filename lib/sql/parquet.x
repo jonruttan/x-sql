@@ -14,7 +14,8 @@
 ;
 ; A page's values are plain, each as its type writes it; numbers of a
 ; dictionary page's values; whole numbers as the differences between
-; them; texts as their lengths and then their bytes; or floats with their
+; them; texts as their lengths and then their bytes, or by the start each
+; shares with the one before it; or floats with their
 ; bytes split into one stream for each place.  Which are NULL is a run of
 ; levels ahead of them.  Pages are read as they are, from Snappy
 ; (x/codec/snappy) or from gzip (x/codec/inflate).  A
@@ -246,6 +247,7 @@
 (def %pq-rle 3)
 (def %pq-delta-binary-packed 5)
 (def %pq-delta-length-byte-array 6)
+(def %pq-delta-byte-array 7)
 (def %pq-rle-dictionary 8)
 (def %pq-byte-stream-split 9)
 (def %pq-encodings
@@ -571,6 +573,20 @@
                  (pair (%pq-bytes buf at (first lengths)) acc))))
        (first lengths) (rest lengths) ()))))
 
+; The texts at AT written by their shared starts, as (VALUES . the place
+; after them): how many bytes each shares with the text before it, as
+; differences, then the rest of each, as their lengths and their bytes.
+; A page's first text shares nothing.
+(def %pq-delta-texts
+  (fn (_ buf at)
+    (let ((starts (%pq-deltas buf at %pq-2^32)))
+      (let ((rests (%pq-delta-lengths buf (rest starts))))
+        ((fn (self shared ends last acc)
+           (if (null? shared) (pair (List reverse acc) (rest rests))
+             (let ((text (List append (List take (first shared) last) (first ends))))
+               (self (rest shared) (rest ends) text (pair text acc)))))
+         (first starts) (first rests) () ())))))
+
 ; How many bytes a value of PHYSICAL takes, LENGTH for a fixed array
 (def %pq-physical-size
   (fn (_ physical length)
@@ -673,6 +689,9 @@
                                                 %pq-2^32 %pq-2^64))))))
       ((and (= encoding %pq-delta-length-byte-array) (int= (first column) %pq-type-byte-array))
         (List map (List third column) (List take present (first (%pq-delta-lengths buf at)))))
+      ((and (= encoding %pq-delta-byte-array)
+            (or (int= (first column) %pq-type-byte-array) (int= (first column) %pq-type-fixed)))
+        (List map (List third column) (List take present (first (%pq-delta-texts buf at)))))
       ((= encoding %pq-byte-stream-split)
         (List map (List third column)
                   (%pq-split-values buf at (first column) (List second column) present)))
