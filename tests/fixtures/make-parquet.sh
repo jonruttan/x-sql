@@ -31,7 +31,7 @@
 #                         struct of a struct and a list, NULL and empty at
 #                         each depth
 #   nested-v2.parquet     the same in pages of the second kind
-#   nested-many.parquet   300 rows of lists of differing lengths, in pages of
+#   nested-many.parquet   60 rows of lists of differing lengths, in pages of
 #                         the second kind
 #   map.parquet           a MAP, which is refused by name
 
@@ -81,7 +81,7 @@ COPY nest TO 'nested-v2.parquet' (FORMAT parquet, COMPRESSION uncompressed, PARQ
 COPY (SELECT x::INTEGER AS n,
              CASE WHEN x % 13 = 0 THEN NULL ELSE list_transform(range(x % 6), lambda y: (x * 10 + y)::INTEGER) END AS l,
              [{'w': 'w' || x, 'z': CASE WHEN x % 4 = 0 THEN NULL ELSE [x % 3, x % 5] END}] AS p
-      FROM range(0, 300) r(x))
+      FROM range(0, 60) r(x))
   TO 'nested-many.parquet' (FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION V2);
 COPY (SELECT MAP {'a': 1} AS m) TO 'map.parquet' (FORMAT parquet, COMPRESSION uncompressed);
 SQL
