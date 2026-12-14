@@ -27,11 +27,18 @@
 #   snappy.parquet        v2.parquet's table in pages of the first kind, in
 #                         Snappy, long enough for copies of what is written
 #   v2-snappy.parquet     v2.parquet's table, its pages in Snappy
+#   nested.parquet        lists, structs, lists of lists and of structs, a
+#                         struct of a struct and a list, NULL and empty at
+#                         each depth
+#   nested-v2.parquet     the same in pages of the second kind
+#   nested-many.parquet   60 rows of lists of differing lengths, in pages of
+#                         the second kind
+#   map.parquet           a MAP, which is refused by name
 
 set -eu
 cd "$(dirname "$0")"
 rm -f types.parquet types-gzip.parquet types-snappy.parquet types-zstd.parquet many.parquet groups.parquet v2.parquet \
-  snappy.parquet v2-snappy.parquet
+  snappy.parquet v2-snappy.parquet nested.parquet nested-v2.parquet nested-many.parquet map.parquet
 
 duckdb -no-agent <<'SQL'
 CREATE TABLE t AS SELECT * FROM (VALUES
@@ -63,4 +70,18 @@ CREATE TABLE v AS SELECT x::INTEGER AS n, (x * 1000003)::BIGINT AS big,
 COPY v TO 'v2.parquet' (FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION V2);
 COPY v TO 'snappy.parquet' (FORMAT parquet, COMPRESSION snappy);
 COPY v TO 'v2-snappy.parquet' (FORMAT parquet, COMPRESSION snappy, PARQUET_VERSION V2);
+CREATE TABLE nest AS SELECT * FROM (VALUES
+ (1, [1, 2, 3], {'a': 1, 'b': 'x'}, [['p'], [], NULL, ['q', NULL]], [{'k': 1, 'v': [1.5]}], {'mid': {'deep': 7}, 'tags': ['m', 'n']}),
+ (2, [], {'a': NULL, 'b': 'y'}, [], [], {'mid': NULL, 'tags': []}),
+ (3, NULL, NULL, NULL, NULL, NULL),
+ (4, [NULL, 5], {'a': 4, 'b': NULL}, [NULL], [{'k': NULL, 'v': NULL}, {'k': 2, 'v': []}], {'mid': {'deep': NULL}, 'tags': NULL})
+) v(i, l, s, ll, ls, ss);
+COPY nest TO 'nested.parquet' (FORMAT parquet, COMPRESSION uncompressed);
+COPY nest TO 'nested-v2.parquet' (FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION V2);
+COPY (SELECT x::INTEGER AS n,
+             CASE WHEN x % 13 = 0 THEN NULL ELSE list_transform(range(x % 6), lambda y: (x * 10 + y)::INTEGER) END AS l,
+             [{'w': 'w' || x, 'z': CASE WHEN x % 4 = 0 THEN NULL ELSE [x % 3, x % 5] END}] AS p
+      FROM range(0, 60) r(x))
+  TO 'nested-many.parquet' (FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION V2);
+COPY (SELECT MAP {'a': 1} AS m) TO 'map.parquet' (FORMAT parquet, COMPRESSION uncompressed);
 SQL

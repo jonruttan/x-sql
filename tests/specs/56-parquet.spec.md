@@ -3,7 +3,8 @@
 
 A Parquet file's name in a `FROM`, and `read_parquet`, read it as a table
 (`lib/sql/parquet.x`): its footer, its pages plain or by a dictionary, as
-they are or in Snappy or gzip, and its columns in the types the file says.
+they are or in Snappy or gzip, and its columns in the types the file says,
+lists and structs among them.
 `sql-files` is the harness's: a case's statements with `{F}` in them as
 the bundle's `tests/fixtures/`.  The files were written by DuckDB, with
 `tests/fixtures/make-parquet.sh`, but for `delta-byte-array.parquet`, an
@@ -313,6 +314,83 @@ before it; `tag` has NULLs, the empty text, and texts that share nothing.
 └──────────────┴────────────┴─────────────────────┴──────────────────┴──────────────────┴──────────┘
 ```
 
+## parquet nested
+
+Columns inside lists and structs, as DuckDB writes its `LIST` and `STRUCT`.
+
+### lists, structs and the two inside each other are values of their types
+
+NULL and empty at each depth: a list that is NULL, one that is empty, one that holds a NULL;
+a struct that is NULL and one whose field is.
+
+```x
+(sql-files "FROM '{F}nested.parquet'")
+```
+---
+```output
+┌───────┬───────────┬──────────────────────────────┬────────────────────────────┬─────────────────────────────────────────────┬──────────────────────────────────────────────────┐
+│   i   │     l     │              s               │             ll             │                     ls                      │                        ss                        │
+│ int32 │  int32[]  │ struct(a integer, b varchar) │        varchar[][]         │    struct(k integer, v decimal(2,1)[])[]    │ struct(mid struct(deep integer), tags varchar[]) │
+├───────┼───────────┼──────────────────────────────┼────────────────────────────┼─────────────────────────────────────────────┼──────────────────────────────────────────────────┤
+│     1 │ [1, 2, 3] │ {'a': 1, 'b': x}             │ [[p], [], NULL, [q, NULL]] │ [{'k': 1, 'v': [1.5]}]                      │ {'mid': {'deep': 7}, 'tags': [m, n]}             │
+│     2 │ []        │ {'a': NULL, 'b': y}          │ []                         │ []                                          │ {'mid': NULL, 'tags': []}                        │
+│     3 │ NULL      │ NULL                         │ NULL                       │ NULL                                        │ NULL                                             │
+│     4 │ [NULL, 5] │ {'a': 4, 'b': NULL}          │ [NULL]                     │ [{'k': NULL, 'v': NULL}, {'k': 2, 'v': []}] │ {'mid': {'deep': NULL}, 'tags': NULL}            │
+└───────┴───────────┴──────────────────────────────┴────────────────────────────┴─────────────────────────────────────────────┴──────────────────────────────────────────────────┘
+```
+
+### their elements and fields are reached, the pages of the second kind
+
+```x
+(sql-files "SELECT i, l[2], s.b, len(ll), ll[4][1], ls[2].k, ls[1].v, ss.mid.deep, ss.tags FROM '{F}nested-v2.parquet' ORDER BY i")
+```
+---
+```output
+┌───────┬───────┬─────────┬─────────┬──────────┬───────────┬────────────────┬───────┬───────────┐
+│   i   │ l[2]  │    b    │ len(ll) │ ll[4][1] │ (ls[2]).k │   (ls[1]).v    │ deep  │   tags    │
+│ int32 │ int32 │ varchar │  int64  │ varchar  │   int32   │ decimal(2,1)[] │ int32 │ varchar[] │
+├───────┼───────┼─────────┼─────────┼──────────┼───────────┼────────────────┼───────┼───────────┤
+│     1 │     2 │ x       │       4 │ q        │      NULL │ [1.5]          │     7 │ [m, n]    │
+│     2 │  NULL │ y       │       0 │ NULL     │      NULL │ NULL           │  NULL │ []        │
+│     3 │  NULL │ NULL    │    NULL │ NULL     │      NULL │ NULL           │  NULL │ NULL      │
+│     4 │     5 │ NULL    │       1 │ NULL     │         2 │ NULL           │  NULL │ NULL      │
+└───────┴───────┴─────────┴─────────┴──────────┴───────────┴────────────────┴───────┴───────────┘
+```
+
+### lists of differing lengths over many rows
+
+```x
+(sql-files "SELECT n, l, p FROM '{F}nested-many.parquet' WHERE n IN (0, 1, 5, 13, 59) ORDER BY n")
+```
+---
+```output
+┌───────┬───────────────────────────┬─────────────────────────────────┐
+│   n   │             l             │                p                │
+│ int32 │          int32[]          │ struct(w varchar, z bigint[])[] │
+├───────┼───────────────────────────┼─────────────────────────────────┤
+│     0 │ NULL                      │ [{'w': w0, 'z': NULL}]          │
+│     1 │ [10]                      │ [{'w': w1, 'z': [1, 1]}]        │
+│     5 │ [50, 51, 52, 53, 54]      │ [{'w': w5, 'z': [2, 0]}]        │
+│    13 │ NULL                      │ [{'w': w13, 'z': [1, 3]}]       │
+│    59 │ [590, 591, 592, 593, 594] │ [{'w': w59, 'z': [2, 4]}]       │
+└───────┴───────────────────────────┴─────────────────────────────────┘
+```
+
+### every element of them is read
+
+```x
+(sql-files "SELECT count(l), sum(len(l)), sum(list_sum(l)), count(p[1].z), sum(list_sum(p[1].z)), max(p[1].w) FROM '{F}nested-many.parquet'")
+```
+---
+```output
+┌──────────┬─────────────┬──────────────────┬─────────────────┬─────────────────────────┬───────────────┐
+│ count(l) │ sum(len(l)) │ sum(list_sum(l)) │ count((p[1]).z) │ sum(list_sum((p[1]).z)) │ max((p[1]).w) │
+│  int64   │   int128    │      int128      │      int64      │         int128          │    varchar    │
+├──────────┼─────────────┼──────────────────┼─────────────────┼─────────────────────────┼───────────────┤
+│       55 │         140 │            42290 │              45 │                     135 │ w9            │
+└──────────┴─────────────┴──────────────────┴─────────────────┴─────────────────────────┴───────────────┘
+```
+
 ## parquet refused
 
 These are x-sql's own: DuckDB reads each.
@@ -325,6 +403,16 @@ These are x-sql's own: DuckDB reads each.
 ---
 ```output
 Not implemented Error: a Parquet file compressed with ZSTD
+```
+
+### a map is refused by name
+
+```x
+(sql-files "FROM '{F}map.parquet'")
+```
+---
+```output
+Not implemented Error: a Parquet column of maps
 ```
 
 ### a file that is not Parquet says so
