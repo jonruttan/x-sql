@@ -4,8 +4,9 @@
 `x -l sql -- file.db` and `.open file.db` open the session on a SQLite
 file (`lib/sql/base.x`, `lib/sql/exec.x`): the file is attached under its
 own name, and its tables are read by their bare names as well. `INSERT`
-into one of its tables writes the file (57-sqlite-write); the other
-statements that write to it are refused.
+into one of its tables and `DELETE` from one write the file
+(57-sqlite-write, 58-sqlite-delete); the other statements that write to
+it are refused.
 
 This is x-sql's own: DuckDB's shell opens a DuckDB file this way, not a
 SQLite one.
@@ -182,16 +183,6 @@ Catalog Error: Table with name nope does not exist!
 ---
 ```output
 Invalid Input Error: Cannot execute statement of type "UPDATE" on database "shop" which is attached in read-only mode!
-```
-
-### DELETE
-
-```x
-(sql "DELETE FROM customers")
-```
----
-```output
-Invalid Input Error: Cannot execute statement of type "DELETE" on database "shop" which is attached in read-only mode!
 ```
 
 ### DROP

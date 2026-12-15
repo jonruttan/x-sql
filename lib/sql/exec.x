@@ -30,7 +30,7 @@
 (import sql/zone sql-zone-session!)
 (import sql/files sql-file-read sql-file-write sql-file-stem)
 (import sql/sqlite sql-sqlite-read sql-sqlite-tables sql-sqlite-view sql-sqlite-columns)
-(import sql/sqlite-write sql-sqlite-insert)
+(import sql/sqlite-write sql-sqlite-insert sql-sqlite-delete)
 (import sql/parse sql-parse)
 (import sql/eval
   sql-eval sql-expr-name sql-scope sql-select-runner! sql-column
@@ -1790,7 +1790,8 @@
               (List second table))))
 
 ; A statement of KIND that writes to the table NAME is refused when the
-; table is the opened file's: of what writes, only INSERT writes the file
+; table is the opened file's: of what writes, INSERT and DELETE write the
+; file
 (def %sql-writable!
   (fn (_ kind name)
     (when (and (not (%sql-tables has? (%sql-key name))) (not (null? (sql-opened)))
@@ -1837,6 +1838,26 @@
                         row (List second table)))
             (%sql-insert-rows table stmt)))
         ()))))
+
+; A DELETE STMT from a table of the opened file: its WHERE asked of each
+; row as the file is read, and the rows it holds for taken out of the
+; file, every row when there is none.  A view of the file is refused as
+; DuckDB refuses one, in its words.
+(def %sql-file-delete
+  (fn (_ stmt)
+    (let ((path (List second (sql-opened))) (name (List second stmt)) (where (List third stmt)))
+      (unless (null? (sql-sqlite-view path name))
+        (error "Binder Error: Can only delete from base table"))
+      (let ((read (sql-sqlite-read path name)))
+        (let ((columns (%sql-table-scope-columns
+                         (list name (List map (fn (_ n t) (list n t)) (first read) (List second read)) ()))))
+          (sql-sqlite-delete path name
+            (List map
+              (fn (_ row)
+                (or (null? where)
+                    (eq? (sql-truth (sql-eval where (sql-scope columns (List map rest row) () ()))) #t)))
+              (List third read)))
+          ())))))
 
 ; TABLE with ROWS for its rows
 (def %sql-store!
@@ -1937,14 +1958,15 @@
               (List map (fn (_ values) (%sql-insert-row table places () values))
                         (List third result)))))))
     (method delete (self stmt)
-      (%sql-writable! "DELETE" (List second stmt))
-      (let ((table (%sql-table (List second stmt))) (where (List third stmt)))
-        (let ((columns (%sql-table-scope-columns table)))
-          (%sql-store! table
-            (if (null? where) ()
-              (List reject
-                (fn (_ row) (eq? (sql-truth (sql-eval where (sql-scope columns row () ()))) #t))
-                (List third table)))))))
+      (if (%sql-file-table? (List second stmt))
+        (%sql-file-delete stmt)
+        (let ((table (%sql-table (List second stmt))) (where (List third stmt)))
+          (let ((columns (%sql-table-scope-columns table)))
+            (%sql-store! table
+              (if (null? where) ()
+                (List reject
+                  (fn (_ row) (eq? (sql-truth (sql-eval where (sql-scope columns row () ()))) #t))
+                  (List third table))))))))
     ; A table made AS a select statement has its columns and its rows
     (method create (self stmt)
       (let ((name (List second stmt)))

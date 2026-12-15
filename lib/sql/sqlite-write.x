@@ -6,8 +6,8 @@
 ; @copyright 2026 Jon Ruttan
 ; @license MIT No Attribution (MIT-0)
 ;
-; A statement that changes a table of a SQLite file is answered by
-; writing the file again whole.  Every table's and index's cells are read
+; A statement that changes a table of a SQLite file, an INSERT or a
+; DELETE, is answered by writing the file again whole.  Every table's and index's cells are read
 ; in their order (sql/sqlite), the table's and its indexes' changed, and
 ; each tree packed into fresh pages from its leaves up, the schema last,
 ; on page 1, with the pages its rows now start on.  The pages are written
@@ -33,11 +33,15 @@
 ; made NOT NULL and a rowid that is there already are refused in
 ; SQLite's words, and the file is not written.
 ;
+; A DELETE takes the rows out of the table and, out of each of its
+; indexes, the entries that end in their rowids, which is every entry of
+; theirs whatever the index is on.
+;
 ; What this does not write is refused by name: a table made WITHOUT
-; ROWID, with AUTOINCREMENT, a CHECK or a generated column, a table a
-; trigger is on, an index with a WHERE or on an expression, a file in WAL
-; mode or one that vacuums itself, and a file another program has a
-; journal open on.
+; ROWID, a table a trigger is on, a file in WAL mode or one that vacuums
+; itself, and a file another program has a journal open on; and of an
+; INSERT also a table with AUTOINCREMENT, a CHECK or a generated column
+; and an index with a WHERE or on an expression.
 
 (module sql/sqlite-write)
 
@@ -651,6 +655,22 @@
 ; A record's value of the schema's row, as plain text or number
 (def %sw-plain (fn (_ v) (if (null? v) () (rest v))))
 
+; The table NAME among OBJECTS, the schema's row of it
+(def %sw-table
+  (fn (_ objects name)
+    (List find
+      (fn (_ o) (and (str=? (%sw-plain (first (first o))) "table")
+                     (str=? (sql-lower (%sw-plain (List second (first o)))) (sql-lower name))))
+      objects)))
+
+; The table NAME refused when a trigger among OBJECTS is on it
+(def %sw-untriggered!
+  (fn (_ objects name)
+    (when (List any? (fn (_ o) (and (str=? (%sw-plain (first (first o))) "trigger")
+                                    (str=? (sql-lower (%sw-plain (List third (first o)))) (sql-lower name))))
+                     objects)
+      (error "Not implemented Error: writing to a SQLite table a trigger is on"))))
+
 ; The indexes of the table NAME among OBJECTS, in the schema's order: each
 ; (OBJECT UNIQUE KEYS), KEYS each (NAME COLLATE DESC), and the schema's
 ; KEYS of the table's own made, which the indexes SQLite named
@@ -739,14 +759,8 @@
       (let ((header (first contents)) (objects (List ref 3 contents)))
         (%sw-writable! path header)
         (let ((small (>= (%sw-header-uint header %sw-format-at) 4))
-              (table (List find
-                       (fn (_ o) (and (str=? (%sw-plain (first (first o))) "table")
-                                      (str=? (sql-lower (%sw-plain (List second (first o)))) (sql-lower name))))
-                       objects)))
-          (when (List any? (fn (_ o) (and (str=? (%sw-plain (first (first o))) "trigger")
-                                          (str=? (sql-lower (%sw-plain (List third (first o)))) (sql-lower name))))
-                         objects)
-            (error "Not implemented Error: writing to a SQLite table a trigger is on"))
+              (table (%sw-table objects name)))
+          (%sw-untriggered! objects name)
           (let ((made (sql-sqlite-definition (%sw-plain (List ref 4 (first table))))))
             (let ((columns (first made)) (name (%sw-plain (List second (first table)))))
               (when (List third made)
@@ -888,4 +902,45 @@
             1)
           (%sw-write! f path header))))))
 
-(provide sql/sqlite-write sql-sqlite-insert)
+; --- rows taken out ----------------------------------------------------------
+
+; The rowid an index's entry ends in, as a Dict's key
+(def %sw-rowid-key (fn (_ rowid) (Str8 str rowid)))
+
+; The rows of the table NAME of the SQLite file at PATH that GONE says
+; are taken out of it and of its indexes, and the file written again.
+; GONE has, for each of the table's rows in the file's order, whether it
+; goes.  Nothing is written when none does.
+(def sql-sqlite-delete
+  (fn (_ path name gone)
+    (let ((contents (sql-sqlite-contents path)))
+      (let ((header (first contents)) (objects (List ref 3 contents)))
+        (%sw-writable! path header)
+        (let ((table (%sw-table objects name)))
+          (%sw-untriggered! objects name)
+          (when (List third (sql-sqlite-definition (%sw-plain (List ref 4 (first table)))))
+            (error "Not implemented Error: writing to a SQLite table made WITHOUT ROWID"))
+          (if (not (List any? (fn (_ g) g) gone)) ()
+            (let ((lost (Dict make)) (cells (List second table))
+                  (name (%sw-plain (List second (first table)))))
+              (List map (fn (_ c g) (when g (lost set! (%sw-rowid-key (first c)) #t))) cells gone)
+              (let ((indexes
+                      (List map (fn (_ o) (list o))
+                        (List filter
+                          (fn (_ o) (and (str=? (%sw-plain (first (first o))) "index")
+                                         (str=? (sql-lower (%sw-plain (List third (first o))))
+                                                (sql-lower name))))
+                          objects))))
+                (%sw-rewrite! path contents table indexes
+                  (List reject (fn (_ c) (lost has? (%sw-rowid-key (first c)))) cells)
+                  (List map
+                    (fn (_ ix)
+                      ; a sweep at each index, as x sweeps only when asked
+                      (Heap collect)
+                      (List reject
+                        (fn (_ e) (lost has? (%sw-rowid-key (rest (List last (first e))))))
+                        (List map (fn (_ c) (pair (sql-sqlite-record (first (rest c))) (rest c)))
+                                  (List second (first ix)))))
+                    indexes))))))))))
+
+(provide sql/sqlite-write sql-sqlite-insert sql-sqlite-delete)
