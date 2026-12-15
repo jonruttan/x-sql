@@ -28,7 +28,7 @@ here.
 
 ## Status
 
-Pre-release: no release has been cut. Paired with x-lang v0.68.0
+Pre-release: no release has been cut. Paired with x-lang v0.70.0
 (`bundle.xon` is the checkable row).
 
 What is built:
@@ -237,8 +237,8 @@ answered differently.
 
 In this order:
 
-1. DuckDB's friendlier forms: a Parquet file's Zstandard pages, once an
-   x-lang release carries its decoder.
+1. DuckDB's friendlier forms: a Parquet file's Zstandard pages, once
+   x-lang's decoder reads them from a state image.
 2. The servers the rest of the way: a certificate authority of one's own for
    `verify-full`.
 3. Writing a SQLite file the rest of the way: `UPDATE`, `CREATE`
