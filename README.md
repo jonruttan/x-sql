@@ -148,7 +148,7 @@ What is built:
   holds. `FROM
   'people.parquet'` and `read_parquet`: a Parquet file
   (`lib/sql/parquet.x`), its columns flat or inside lists and structs, its pages plain, dictionary encoded, as differences,
-  as texts by their shared starts or as split streams, as they are or in Snappy, gzip or Zstandard, its columns in DuckDB's types for what the file says
+  as texts by their shared starts or as split streams, as they are or in Snappy or gzip, its columns in DuckDB's types for what the file says
   they are; a map, another compression and another encoding are refused
   by name. `ATTACH 'file.db' AS shop` names a SQLite database file, whose
   tables are then `shop.customers`, in `.tables` and `.schema` too, until
@@ -237,9 +237,11 @@ answered differently.
 
 In this order:
 
-1. The servers the rest of the way: a certificate authority of one's own for
+1. DuckDB's friendlier forms: a Parquet file's Zstandard pages, once
+   x-lang's decoder reads them from a state image.
+2. The servers the rest of the way: a certificate authority of one's own for
    `verify-full`.
-2. Writing a SQLite file the rest of the way: `UPDATE`, `CREATE`
+3. Writing a SQLite file the rest of the way: `UPDATE`, `CREATE`
    and `DROP` on a file's tables, and `INSERT` into a table made `WITHOUT
    ROWID`, so that a session opened on a file keeps what it does there.
 

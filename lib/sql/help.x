@@ -126,7 +126,7 @@
       (list "FROM 'people.csv'               a file's name is a table"
             "FROM 'people.json'              an array of objects, or an object a line"
             "FROM 'people.parquet'           a Parquet file, its lists and structs too, its pages"
-            "                                plain, Snappy, gzip or Zstandard, in its types"
+            "                                plain, Snappy or gzip, in the types the file says"
             "read_csv('file')  read_json('file')  read_parquet('file')"
             "                                the same, whatever the name ends in"
             "read_csv('file', delim = ';')   the separator said; found when not: , ; tab |"

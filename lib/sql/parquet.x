@@ -17,8 +17,8 @@
 ; shares with the one before it; or floats with their
 ; bytes split into one stream for each place.  Which are NULL is a run of
 ; levels ahead of them.  Pages are read as they are, from Snappy
-; (x/codec/snappy), from gzip (x/codec/inflate) or from Zstandard
-; (x/codec/zstd).  A file's types are DuckDB's for them: an INT32 said to be a date is a
+; (x/codec/snappy) or from gzip (x/codec/inflate).  A
+; file's types are DuckDB's for them: an INT32 said to be a date is a
 ; DATE, a BYTE_ARRAY said to be text a VARCHAR and one not said a BLOB.
 ;
 ; A column may be inside lists and structs, to any depth: its levels say
@@ -38,7 +38,6 @@
 (import x/sys/file)
 (import x/codec/inflate)
 (import x/codec/snappy)
-(import x/codec/zstd)
 (import x/core/doors char->int int& int+ int- int* int/ int< int= int>> int<< str-byte-ref)
 (import x/core/logic equal?)
 (import sql/number sql-double-bytes sql-single-bytes)
@@ -263,7 +262,6 @@
 (def %pq-uncompressed 0)
 (def %pq-snappy 1)
 (def %pq-gzip 2)
-(def %pq-zstd 6)
 (def %pq-codecs
   (list "UNCOMPRESSED" "SNAPPY" "GZIP" "LZO" "BROTLI" "LZ4" "ZSTD" "LZ4_RAW"))
 
@@ -673,7 +671,6 @@
       ((= codec %pq-uncompressed) (pair buf at))
       ((= codec %pq-snappy) (pair (first (Snappy decode buf at n)) 0))
       ((= codec %pq-gzip) (%pq-gunzip buf at n))
-      ((= codec %pq-zstd) (pair (first (Zstd decode buf at n)) 0))
       (#t (error (Str8 append "Not implemented Error: a Parquet file compressed with "
                               (%pq-named %pq-codecs codec)))))))
 
