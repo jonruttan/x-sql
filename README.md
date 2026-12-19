@@ -223,7 +223,10 @@ What is built:
 - **TLS.** `?sslmode=` after a URL: `disable`; `prefer`, TLS when the
   server has it; `require`, TLS or no connection; `verify-full`, that
   with the server's certificate checked for its name against Mozilla's
-  roots. Only `verify-full` knows who the server is. It is TLS 1.3, the
+  roots, or, with `&sslrootcert=FILE`, against the certificates of the PEM
+  file FILE: a certificate authority of one's own. Only `verify-full`
+  knows who the server is, and `sslrootcert` with any other mode is
+  refused. It is TLS 1.3, the
   platform's (`x/net/tls13`). Nothing said is `prefer`. Over TLS a
   MySQL server may be given the whole password, which
   `caching_sha2_password` asks for when it has not the password cached.
@@ -239,9 +242,7 @@ In this order:
 
 1. DuckDB's friendlier forms: a Parquet file's Zstandard pages, once
    x-lang's decoder reads them from a state image.
-2. The servers the rest of the way: a certificate authority of one's own for
-   `verify-full`.
-3. Writing a SQLite file the rest of the way: `UPDATE`, `CREATE`
+2. Writing a SQLite file the rest of the way: `UPDATE`, `CREATE`
    and `DROP` on a file's tables, and `INSERT` into a table made `WITHOUT
    ROWID`, so that a session opened on a file keeps what it does there.
 

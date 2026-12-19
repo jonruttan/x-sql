@@ -34,7 +34,7 @@
 (import x/codec/bytes)
 (import x/codec/sha1)
 (import x/codec/sha256)
-(import sql/link sql-link-text)
+(import sql/link sql-link-text sql-link-verify sql-link-roots)
 
 ; --- bytes -------------------------------------------------------------------
 
@@ -304,8 +304,9 @@
       ((str=? mode "prefer") #f)
       (#t (error "Connection Error: the server does not take TLS, and sslmode asks for it")))))
 
-; A session on LINK: the handshake, TLS when TLS, a list of a mode and the
-; server's name, asks for it and the server has it, the handshake's
+; A session on LINK: the handshake, TLS when TLS, a list of a mode, the
+; server's name and optionally the roots its certificate is checked
+; against, asks for it and the server has it, the handshake's
 ; answer, and the server's OK.  DATABASE may be nil.  Answers the
 ; session's thread number, which KILL QUERY on another session stops the
 ; statement this one is running with.
@@ -316,7 +317,7 @@
         (let ((secure (if (null? tls) #f (%my-secure? (first tls) (List third shake)))))
           (when secure
             (%my-send link (+ (first hello) 1) (%my-ssl-request database))
-            (link secure! (List second tls) (str=? (first tls) "verify-full")))
+            (link secure! (List second tls) (sql-link-verify (first tls) (sql-link-roots tls))))
           (%my-send link (+ (first hello) (if secure 2 1))
             (%my-response user database (first shake)
                           (my-auth (first shake) password (List second shake))

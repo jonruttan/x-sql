@@ -29,7 +29,7 @@
 (import x/codec/sha256)
 (import x/codec/md5)
 (import x/codec/base64)
-(import sql/link sql-link-text)
+(import sql/link sql-link-text sql-link-verify sql-link-roots)
 (import sql/number sql-decimal-read)
 
 ; --- bytes -------------------------------------------------------------------
@@ -314,9 +314,9 @@
 ; TLS on LINK as MODE asks, for a server named HOST: "disable" leaves the
 ; link as it is; "prefer" takes TLS when the server has it; "require"
 ; refuses a server without it; "verify-full" also checks the server's
-; certificate for HOST.
+; certificate for HOST, against ROOTS when they are given.
 (def %pg-secure
-  (fn (_ link mode host)
+  (fn (_ link mode host roots)
     (unless (str=? mode "disable")
       (let ((w (Bytes writer)))
         (Bytes put-u32 w 8)
@@ -324,7 +324,7 @@
         ((link send) (Bytes written w))
         (let ((answer (Bytes ref (link take 1) 0)))
           (match
-            ((= answer %pg-ssl-yes) (link secure! host (str=? mode "verify-full")))
+            ((= answer %pg-ssl-yes) (link secure! host (sql-link-verify mode roots)))
             ((and (= answer %pg-ssl-no) (str=? mode "prefer")) ())
             ((= answer %pg-ssl-no)
               (error "Connection Error: the server does not take TLS, and sslmode asks for it"))
@@ -342,13 +342,13 @@
         ((= (first m) %pg-type-key) (do (Heap collect) (self link (Bytes copy (rest m)))))
         (#t (do (Heap collect) (self link key)))))))
 
-; A session on LINK: TLS when TLS, a list of a mode and the server's name,
-; asks for it; the startup message; authentication; and the server's
+; A session on LINK: TLS when TLS, a list of a mode, the server's name
+; and optionally the roots its certificate is checked against, asks for it; the startup message; authentication; and the server's
 ; messages up to its first ReadyForQuery.  Answers the session's key, for
 ; pg-cancel, or nil.
 (def pg-start
   (fn (_ link user password database . tls)
-    (unless (null? tls) (%pg-secure link (first tls) (List second tls)))
+    (unless (null? tls) (%pg-secure link (first tls) (List second tls) (sql-link-roots tls)))
     (let ((body (Bytes writer)) (w (Bytes writer)))
       (Bytes put-u32 body %pg-protocol)
       (List for-each (fn (_ text) (%pg-put-cstring body text))

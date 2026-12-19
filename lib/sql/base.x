@@ -20,6 +20,8 @@
 (import sql/my my-start my-query my-finish)
 (import sql/number sql-decimal-read)
 (import x/repl/term)
+(import x/sys/file)
+(import x/net/x509)
 
 (def sql-version "0.1.0")
 
@@ -64,7 +66,8 @@
 
 ; What a URL may ask of TLS with sslmode=: none, TLS when the server has
 ; it, TLS or no connection, and that with the server's certificate checked
-; for its name against Mozilla's roots
+; for its name against Mozilla's roots, or against the roots of the file
+; sslrootcert= names
 (def %sql-ssl-modes (list "disable" "prefer" "require" "verify-full"))
 
 ; The sslmode a URL's QUERY names, UNSAID when it names none
@@ -78,12 +81,41 @@
             (error (Str8 append "Connection Error: sslmode is disable, prefer, require or verify-full, not "
                                 mode))))))))
 
+; The file a URL's QUERY names with sslrootcert=, nil when it names none:
+; the roots a verify-full session checks the server's chain against in
+; place of Mozilla's.  Refused with any other MODE, which checks no chain.
+(def %sql-root-cert
+  (fn (_ mode query)
+    (let ((part (if (null? query) ()
+                  (List find (fn (_ p) (Str8 starts? "sslrootcert=" p)) (Str8 split "&" query)))))
+      (match
+        ((null? part) ())
+        ((not (str=? mode "verify-full"))
+          (error "Connection Error: sslrootcert is read only with sslmode=verify-full"))
+        (#t (Str8 sub 12 (Str8 length part) part))))))
+
+; The certificates of the PEM file PATH, parsed, as Tls13 takes its roots
+(def sql-ssl-roots
+  (fn (_ path)
+    (let ((text (guard (_ ()) (File read-all path))))
+      (when (null? text)
+        (error (Str8 append "Connection Error: sslrootcert cannot be read, " path)))
+      (let ((ders (X509 from-pem text)))
+        (when (null? ders)
+          (error (Str8 append "Connection Error: sslrootcert holds no certificate, " path)))
+        (List map (fn (_ der) (X509 parse der)) ders)))))
+
+; The roots the address AT names, nil for Mozilla's
+(def %sql-tls-roots
+  (fn (_ at) (if (null? (List ref 7 at)) () (sql-ssl-roots (List ref 7 at)))))
+
 ; A server's address in the words of a URL, as
-; (USER PASSWORD HOST PORT DATABASE SCHEME SSLMODE):
+; (USER PASSWORD HOST PORT DATABASE SCHEME SSLMODE ROOTCERT):
 ; scheme://user:password@host:port/database, every part but the scheme and
 ; the host optional.  The user is PGUSER or USER when none is written, and
 ; the password, the port and the database what the scheme's row says;
-; DATABASE is nil when there is none.
+; DATABASE is nil when there is none, and ROOTCERT, the file sslrootcert=
+; names, nil when there is none.
 (def sql-url-parse
   (fn (_ url)
     (let ((address (%sql-after "://" url))
@@ -105,6 +137,7 @@
                 (database (%sql-after "/" where)))
             (when (null? user)
               (error "Connection Error: no user in the URL, PGUSER or USER"))
+            (let ((mode (%sql-ssl-mode (List ref 4 scheme) (%sql-after "?" address))))
             (list user password
                   (if (null? (%sql-before ":" place)) place (%sql-before ":" place))
                   (if (null? (%sql-after ":" place)) (List second scheme)
@@ -114,7 +147,7 @@
                     ((List ref 3 scheme) user)
                     (#t ()))
                   (first scheme)
-                  (%sql-ssl-mode (List ref 4 scheme) (%sql-after "?" address)))))))))
+                  mode (%sql-root-cert mode (%sql-after "?" address))))))))))
 
 ; A server's results as text.  A result is a string, a notice as it came;
 ; or (NAMES TYPES RIGHTS ROWS TAG): a table for a statement that answers
@@ -195,7 +228,7 @@
   (static
     (method postgres (self link at)
       (let ((key (pg-start link (first at) (List second at) (List ref 4 at)
-                           (List ref 6 at) (List third at))))
+                           (List ref 6 at) (List third at) (%sql-tls-roots at))))
         (list (fn (_ text) (sql-remote-text (sql-pg-results (pg-query link text))))
               (fn (_) (pg-finish link) (link close!))
               (link secure)
@@ -204,8 +237,9 @@
               (fn (_ other) (if (null? key) (other close!) (pg-cancel other key))))))
     (method postgresql (self link at) (SqlServer postgres link at))
     (method mysql (self link at)
+      (let ((roots (%sql-tls-roots at)))
       (let ((thread (my-start link (first at) (List second at) (List ref 4 at)
-                              (List ref 6 at) (List third at))))
+                              (List ref 6 at) (List third at) roots)))
         (list (fn (_ text) (sql-remote-text (my-query link text)))
               (fn (_) (my-finish link) (link close!))
               (link secure)
@@ -213,10 +247,10 @@
               %sql-my-tables %sql-my-columns %sql-my-names
               (fn (_ other)
                 (my-start other (first at) (List second at) (List ref 4 at)
-                          (List ref 6 at) (List third at))
+                          (List ref 6 at) (List third at) roots)
                 (my-query other (Str8 str "KILL QUERY " thread))
                 (my-finish other)
-                (other close!)))))
+                (other close!))))))
     (method mariadb (self link at) (SqlServer mysql link at))))
 
 (def sql-disconnect!
@@ -437,4 +471,4 @@
   sql-version sql-run sql-error-text sql-main sql-url-parse sql-connect! sql-open! sql-operand-file
   sql-disconnect! sql-connection sql-connection-secure? sql-remote-text
   sql-session! sql-server-tables sql-server-columns sql-server-column-names
-  sql-pg-results)
+  sql-pg-results sql-ssl-roots)

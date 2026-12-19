@@ -37,7 +37,7 @@
 (import sql/link SqlLink)
 (import sql/pg pg-start pg-query pg-md5-password pg-scram-bare pg-scram-final)
 (import sql/my my-start my-query my-auth)
-(import sql/base sql-url-parse sql-remote-text sql-pg-results sql-session! sql-disconnect!)
+(import sql/base sql-url-parse sql-remote-text sql-pg-results sql-session! sql-disconnect! sql-ssl-roots)
 
 ; A link whose server is the bytes HEX spells, for a case with no server:
 ; each read answers the bytes up to the next / in HEX.  What is sent to it
@@ -55,7 +55,12 @@
                           (left set! (lit runs) (rest runs))
                           (pair (first run) (Bytes length run))))))))
         (let ((upgrade (fn (_ host verify)
-                         (display (Str8 append "tls " host (if verify " checked" " unchecked")))
+                         (display (Str8 append "tls " host
+                                    (match
+                                      ((not verify) " unchecked")
+                                      ((eq? verify #t) " checked")
+                                      (#t (Str8 append " checked against roots given: "
+                                                       (Str8 str (List length verify)))))))
                          (newline)
                          (pair send recv))))
           (new SqlLink send send recv recv upgrade upgrade))))))

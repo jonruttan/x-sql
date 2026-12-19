@@ -284,9 +284,12 @@
             "the server has it, which is what is asked when nothing is said;"
             "require, TLS or no connection; verify-full, that with the"
             "server's certificate checked for its name against Mozilla's"
-            "roots; disable, none.  Only verify-full knows who the server is.")
+            "roots; disable, none.  Only verify-full knows who the server is."
+            "&sslrootcert=FILE with verify-full checks it against the"
+            "certificates of the PEM file FILE in place of Mozilla's roots.")
       (list ".connect postgres://me@localhost/mydb"
             ".connect postgres://me@db.example/shop?sslmode=verify-full"
+            ".connect postgres://me@db.internal/shop?sslmode=verify-full&sslrootcert=ca.pem"
             "x -l sql -- mysql://me@localhost/mydb -c \"SELECT version()\""))
     (list "prompt" "The prompt's own commands, each on a line starting with a dot."
       (list ".help [topic]     this help, or one topic"
