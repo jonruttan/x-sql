@@ -33,7 +33,7 @@
 (def-class SqlLink ()
   (doc send "A function of a region: every byte of it goes to the server")
   (doc recv "A function of nothing: the next bytes from the server as (STRING . COUNT), nil when it has closed")
-  (doc upgrade "A function of a host's name and whether to check the server's certificate for it: TLS begun on the stream, answering (SEND . RECV) for what goes through it; nil for a stream that cannot")
+  (doc upgrade "A function of a host's name and how to check the server's certificate for it, as sql-link-verify answers: TLS begun on the stream, answering (SEND . RECV) for what goes through it; nil for a stream that cannot")
   (doc shut "A function of nothing that closes the stream, or nil")
   (doc (held (Bytes of "")) "The bytes received and not yet taken")
   (doc (secure #f) "Whether the stream is encrypted")
@@ -130,8 +130,10 @@
             (recv (fn (_) (Socket recv-run fd %sql-read-size)))
             (upgrade (fn (_ name verify)
                        (let ((session (Tls13 over fd fd
-                                        (if verify (list (pair (lit host) name))
-                                          (list (pair (lit host) name) (list (lit insecure)))))))
+                                        (match
+                                          ((not verify) (list (pair (lit host) name) (list (lit insecure))))
+                                          ((eq? verify #t) (list (pair (lit host) name)))
+                                          (#t (list (pair (lit host) name) (pair (lit roots) verify)))))))
                          (tls set! (lit session) session)
                          (pair (fn (_ region) (Tls13 send session region))
                                (fn (_) (Tls13 recv-run session %sql-read-size))))))
@@ -141,4 +143,19 @@
                     (Socket close fd))))
         (new SqlLink send send recv recv upgrade upgrade shut shut)))))
 
-(provide sql/link SqlLink sql-link-text sql-socket-link)
+; How a session in the sslmode MODE checks the server's certificate: #f,
+; not at all; #t, against Mozilla's roots; or, for verify-full with
+; ROOTS, a list of parsed certificates, against those
+(def sql-link-verify
+  (fn (_ mode roots)
+    (match
+      ((not (str=? mode "verify-full")) #f)
+      ((null? roots) #t)
+      (#t roots))))
+
+; The roots a session's TLS list (MODE HOST . ROOTS) gives, nil when it
+; gives none
+(def sql-link-roots
+  (fn (_ tls) (if (null? (List drop 2 tls)) () (first (List drop 2 tls)))))
+
+(provide sql/link SqlLink sql-link-text sql-socket-link sql-link-verify sql-link-roots)

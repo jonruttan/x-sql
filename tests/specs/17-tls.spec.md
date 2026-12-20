@@ -34,6 +34,19 @@ sent 000000310003000075736572007500646174616261736500646200636c69656e745f656e636
 Connection Error: the server closed the connection
 ```
 
+### verify-full with roots of one's own has the certificate checked against them
+
+```x
+(guard (e (%seq (display e) (newline))) (pg-start (canned-link "53") "u" () "db" "verify-full" "db.example" (sql-ssl-roots (Str8 append sql-fixtures "ca.pem"))))
+```
+---
+```output
+sent 0000000804d2162f
+tls db.example checked against roots given: 1
+sent 000000310003000075736572007500646174616261736500646200636c69656e745f656e636f64696e6700555446380000
+Connection Error: the server closed the connection
+```
+
 ### prefer goes on in the clear when the server answers N
 
 ```x
@@ -94,6 +107,19 @@ sent 530000020daa0b00000000012d00000000000000000000000000000000000000000000006d6
 Connection Error: the server closed the connection
 ```
 
+### verify-full with roots of one's own checks against them
+
+```x
+(guard (e (%seq (display e) (newline))) (my-start (canned-link "490000000a382e342e300007000000010203040506070800ffff2d0200ff811500000000000000000000090a0b0c0d0e0f1011121314006d7973716c5f6e61746976655f70617373776f726400") "me" "secret" "shop" "verify-full" "db.example" (sql-ssl-roots (Str8 append sql-fixtures "ca.pem"))))
+```
+---
+```output
+sent 200000010daa0b00000000012d0000000000000000000000000000000000000000000000
+tls db.example checked against roots given: 1
+sent 530000020daa0b00000000012d00000000000000000000000000000000000000000000006d650014b32bb3a583e1340c0a1108d58b1be49781ad8c2f73686f70006d7973716c5f6e61746976655f70617373776f726400
+Connection Error: the server closed the connection
+```
+
 ### prefer goes on in the clear when the server's handshake offers no TLS
 
 ```x
@@ -149,3 +175,43 @@ ready
 ```
 ---
     Connection Error: sslmode is disable, prefer, require or verify-full, not maybe
+
+### sslrootcert names the file of the roots verify-full checks against
+
+```x
+(%seq (write (List drop 6 (sql-url-parse "postgres://me@h/d?sslmode=verify-full&sslrootcert=/etc/db/ca.pem"))) (newline))
+```
+---
+    ("verify-full" "/etc/db/ca.pem")
+
+### sslrootcert with another mode is refused: no other mode checks a chain
+
+```x
+(guard (e (%seq (display e) (newline))) (sql-url-parse "mysql://me@h/d?sslmode=require&sslrootcert=ca.pem"))
+```
+---
+    Connection Error: sslrootcert is read only with sslmode=verify-full
+
+### the file's certificates are read as the roots
+
+```x
+(%seq (write (List length (sql-ssl-roots (Str8 append sql-fixtures "ca.pem")))) (newline))
+```
+---
+    1
+
+### a file that cannot be read is refused by its name
+
+```x
+(guard (e (%seq (display e) (newline))) (sql-ssl-roots "/nonexistent/ca.pem"))
+```
+---
+    Connection Error: sslrootcert cannot be read, /nonexistent/ca.pem
+
+### a file with no certificate in it is refused
+
+```x
+(guard (e (%seq (display (Str8 replace sql-fixtures "{F}" (Str8 str e))) (newline))) (sql-ssl-roots (Str8 append sql-fixtures "make-parquet.sh")))
+```
+---
+    Connection Error: sslrootcert holds no certificate, {F}make-parquet.sh
