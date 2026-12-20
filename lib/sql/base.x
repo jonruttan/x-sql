@@ -105,9 +105,12 @@
           (error (Str8 append "Connection Error: sslrootcert holds no certificate, " path)))
         (List map (fn (_ der) (X509 parse der)) ders)))))
 
-; The roots the address AT names, nil for Mozilla's
+; The roots the address AT names, nil for Mozilla's.  An address of seven
+; parts, made by hand, names none.
 (def %sql-tls-roots
-  (fn (_ at) (if (null? (List ref 7 at)) () (sql-ssl-roots (List ref 7 at)))))
+  (fn (_ at)
+    (let ((file (List drop 7 at)))
+      (if (or (null? file) (null? (first file))) () (sql-ssl-roots (first file))))))
 
 ; A server's address in the words of a URL, as
 ; (USER PASSWORD HOST PORT DATABASE SCHEME SSLMODE ROOTCERT):
