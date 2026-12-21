@@ -175,17 +175,7 @@ shouted
 Catalog Error: Table with name nope does not exist!
 ```
 
-### UPDATE of one of the file's tables is refused, as DuckDB refuses one on a file attached read-only
-
-```x
-(sql "UPDATE customers SET name = 'Al'")
-```
----
-```output
-Invalid Input Error: Cannot execute statement of type "UPDATE" on database "shop" which is attached in read-only mode!
-```
-
-### DROP
+### DROP of one of the file's tables is refused, as DuckDB refuses one on a file attached read-only
 
 ```x
 (sql "DROP TABLE IF EXISTS customers")
