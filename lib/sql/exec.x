@@ -30,7 +30,7 @@
 (import sql/zone sql-zone-session!)
 (import sql/files sql-file-read sql-file-write sql-file-stem)
 (import sql/sqlite sql-sqlite-read sql-sqlite-tables sql-sqlite-view sql-sqlite-columns)
-(import sql/sqlite-write sql-sqlite-insert sql-sqlite-delete)
+(import sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update)
 (import sql/parse sql-parse)
 (import sql/eval
   sql-eval sql-expr-name sql-scope sql-select-runner! sql-column
@@ -1790,8 +1790,8 @@
               (List second table))))
 
 ; A statement of KIND that writes to the table NAME is refused when the
-; table is the opened file's: of what writes, INSERT and DELETE write the
-; file
+; table is the opened file's: of what writes, INSERT, DELETE and UPDATE
+; write the file
 (def %sql-writable!
   (fn (_ kind name)
     (when (and (not (%sql-tables has? (%sql-key name))) (not (null? (sql-opened)))
@@ -1859,6 +1859,47 @@
               (List third read)))
           ())))))
 
+; The places in TABLE, (NAME COLUMNS ROWS), of the columns an UPDATE's
+; SETS name, each (PLACE . EXPRESSION); a column not there refused
+(def %sql-update-places
+  (fn (_ table sets)
+    (List map
+      (fn (_ set)
+        (let ((i (List find-index (fn (_ c) (sql-same-name? (first c) (first set))) (List second table))))
+          (when (null? i)
+            (error (Str8 str "Binder Error: Referenced update column "
+                             (first set) " not found in table!")))
+          (pair i (List second set))))
+      sets)))
+
+; An UPDATE STMT of a table of the opened file: its WHERE asked of each
+; row as the file is read, and of the rows it holds for, every row when
+; there is none, each SET worked out from the row as it was and cast to
+; its column's type, and written to the file.  A view of the file is
+; refused as DuckDB refuses one, in its words.
+(def %sql-file-update
+  (fn (_ stmt)
+    (let ((path (List second (sql-opened))) (name (List second stmt)) (where (List ref 3 stmt)))
+      (unless (null? (sql-sqlite-view path name))
+        (error "Binder Error: Can only update base table"))
+      (let ((read (sql-sqlite-read path name)))
+        (let ((table (list name (List map (fn (_ n t) (list n t)) (first read) (List second read)) ())))
+          (let ((columns (%sql-table-scope-columns table))
+                (places (%sql-update-places table (List third stmt))))
+            (sql-sqlite-update path name
+              (List map
+                (fn (_ row)
+                  (let ((scope (sql-scope columns (List map rest row) () ())))
+                    (when (or (null? where) (eq? (sql-truth (sql-eval where scope)) #t))
+                      (List map
+                        (fn (_ p)
+                          (let ((type (List ref (first p) (List second read))))
+                            (let ((v (sql-cast (sql-eval (rest p) scope) type)))
+                              (pair (first p) (if (null? v) () (pair type v))))))
+                        places))))
+                (List third read)))
+            ()))))))
+
 ; TABLE with ROWS for its rows
 (def %sql-store!
   (fn (_ table rows)
@@ -1909,19 +1950,11 @@
     (method update (self stmt)
       (when (sql-windowed? (rest (rest stmt)))
         (error "Binder Error: window functions are not allowed in UPDATE"))
-      (%sql-writable! "UPDATE" (List second stmt))
+      (if (%sql-file-table? (List second stmt))
+        (%sql-file-update stmt)
       (let ((table (%sql-table (List second stmt))) (where (List ref 3 stmt)))
         (let ((columns (%sql-table-scope-columns table))
-              (places (List map
-                        (fn (_ set)
-                          (let ((i (List find-index
-                                     (fn (_ c) (sql-same-name? (first c) (first set)))
-                                     (List second table))))
-                            (when (null? i)
-                              (error (Str8 str "Binder Error: Referenced update column "
-                                               (first set) " not found in table!")))
-                            (pair i (List second set))))
-                        (List third stmt))))
+              (places (%sql-update-places table (List third stmt))))
           (%sql-store! table
             (List map
               (fn (_ row)
@@ -1934,7 +1967,7 @@
                             (sql-cast (sql-eval (rest set) scope) (List second column)))))
                       (List range 0 (List length row)) row (List second table))
                     row)))
-              (List third table))))))
+              (List third table)))))))
     ; A table's rows, or a select statement's, written to a file
     (method copy-to (self stmt)
       (let ((source (List second stmt)))

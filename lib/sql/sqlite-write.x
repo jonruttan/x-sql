@@ -6,9 +6,9 @@
 ; @copyright 2026 Jon Ruttan
 ; @license MIT No Attribution (MIT-0)
 ;
-; A statement that changes a table of a SQLite file, an INSERT or a
-; DELETE, is answered by writing the file again whole.  Every table's and index's cells are read
-; in their order (sql/sqlite), the table's and its indexes' changed, and
+; A statement that changes a table of a SQLite file, an INSERT, a
+; DELETE or an UPDATE, is answered by writing the file again whole.
+; Every table's and index's cells are read in their order (sql/sqlite), the table's and its indexes' changed, and
 ; each tree packed into fresh pages from its leaves up, the schema last,
 ; on page 1, with the pages its rows now start on.  The pages are written
 ; to a file beside the database and renamed over it, so the database is
@@ -35,12 +35,16 @@
 ;
 ; A DELETE takes the rows out of the table and, out of each of its
 ; indexes, the entries that end in their rowids, which is every entry of
-; theirs whatever the index is on.
+; theirs whatever the index is on.  An UPDATE makes each row it changes
+; again, in the rows' order as SQLite does, and puts the row's entries
+; where they now go: a rowid or a UNIQUE key a row still holds is
+; refused, and a NULL for the rowid's own column.
 ;
 ; What this does not write is refused by name: a table made WITHOUT
 ; ROWID, a table a trigger is on, a file in WAL mode or one that vacuums
-; itself, and a file another program has a journal open on; and of an
-; INSERT also a table with AUTOINCREMENT, a CHECK or a generated column
+; itself, and a file another program has a journal open on; of an
+; INSERT also a table with AUTOINCREMENT, of an UPDATE a new rowid in one,
+; and of both a CHECK or a generated column
 ; and an index with a WHERE or on an expression.
 
 (module sql/sqlite-write)
@@ -943,4 +947,120 @@
                                   (List second (first ix)))))
                     indexes))))))))))
 
-(provide sql/sqlite-write sql-sqlite-insert sql-sqlite-delete)
+; --- rows changed ------------------------------------------------------------
+
+; The values of CELL, a table's (ROWID REGION), one to each of COLUMNS:
+; a record shorter than the table, written before a column was added to
+; it, has the added columns' DEFAULT
+(def %sw-cell-values
+  (fn (_ cell columns)
+    (let ((values (sql-sqlite-record (first (rest cell)))))
+      (List append values
+        (List map
+          (fn (_ c)
+            (let ((d (c get-or () (lit default))))
+              (if (or (null? d) (eq? (first d) (lit expression))) ()
+                (%sw-affined (first d) (%sw-affinity (c get (lit declared)))))))
+          (List drop (List length values) columns))))))
+
+; A row's values OLD with SET's put in, each (PLACE . VALUE) of sql/eval's
+; cast to its column's type or nil, stored with the column's affinity; the
+; rowid's own column NULL; a NULL in a NOT NULL column refused
+(def %sw-changed
+  (fn (_ old columns alias set name)
+    (List map
+      (fn (_ c v i)
+        (let ((given (List find (fn (_ s) (= (first s) i)) set)))
+          (let ((stored (if (null? given) v
+                          (%sw-affined (%sw-stored (rest given)) (%sw-affinity (c get (lit declared)))))))
+            (if (and (not (null? alias)) (= i alias)) ()
+              (do (when (and (null? stored) (c get-or #f (lit not-null)))
+                    (error (Str8 append "Invalid Error: NOT NULL constraint failed: " name "."
+                                        (c get (lit name)))))
+                  stored)))))
+      columns old (List range 0 (List length columns)))))
+
+; The rowid of a row whose rowid is OLD once SET is put in: the value SET
+; gives the rowid's own column, which SQLite does not let be NULL
+(def %sw-new-rowid
+  (fn (_ old alias set)
+    (let ((given (if (null? alias) () (List find (fn (_ s) (= (first s) alias)) set))))
+      (match
+        ((null? given) old)
+        ((or (null? (rest given)) (null? (rest (rest given))))
+          (error "Invalid Error: datatype mismatch"))
+        (#t (sql-cast (rest given) (lit bigint)))))))
+
+; The rows of the table NAME of the SQLite file at PATH that CHANGES says
+; are changed, in the table and in its indexes, and the file written
+; again.  CHANGES has, for each of the table's rows in the file's order,
+; nil when it is kept, or what is put in it, each (PLACE . VALUE) of
+; sql/eval's cast to its column's type or nil.  The rows are changed one
+; at a time in their order, as SQLite changes them, so a rowid or a
+; UNIQUE key is refused when a row not yet changed holds it.  Nothing is
+; written when no row is changed.
+(def sql-sqlite-update
+  (fn (_ path name changes)
+    (let ((contents (sql-sqlite-contents path)))
+      (let ((header (first contents)) (objects (List ref 3 contents)))
+        (%sw-writable! path header)
+        (let ((small (>= (%sw-header-uint header %sw-format-at) 4))
+              (table (%sw-table objects name)))
+          (%sw-untriggered! objects name)
+          (let ((made (sql-sqlite-definition (%sw-plain (List ref 4 (first table))))))
+            (let ((columns (first made)) (name (%sw-plain (List second (first table))))
+                  (alias (List find-index (fn (_ c) (c get (lit rowid))) (first made))))
+              (when (List third made)
+                (error "Not implemented Error: writing to a SQLite table made WITHOUT ROWID"))
+              (when (or (List ref 3 made) (List any? (fn (_ c) (c get-or #f (lit check))) columns))
+                (error "Not implemented Error: writing to a SQLite table with a CHECK"))
+              (when (List any? (fn (_ c) (c get-or #f (lit generated))) columns)
+                (error "Not implemented Error: writing to a SQLite table with a generated column"))
+              (when (and (not (null? alias))
+                         ((List ref alias columns) get-or #f (lit autoincrement))
+                         (List any? (fn (_ set) (List any? (fn (_ s) (= (first s) alias)) set)) changes))
+                (error "Not implemented Error: changing the rowid of a SQLite table with AUTOINCREMENT"))
+              (if (List all? null? changes) ()
+                (%sw-update! path contents table columns
+                  (%sw-indexes objects name columns (List second made))
+                  alias small name changes)))))))))
+
+; The update itself: each changed row's record made again and its
+; entries in each index put where they now go, every tree packed again
+; and the file written
+(def %sw-update!
+  (fn (_ path contents table columns indexes alias small name changes)
+    (let ((taken (Dict make))
+          (entries (List map (fn (_ ix) (List map (fn (_ c) (pair (sql-sqlite-record (first (rest c))) (rest c)))
+                                                  (List second (first ix))))
+                             indexes))
+          (key-name (if (null? alias) "rowid" ((List ref alias columns) get (lit name)))))
+      (List map (fn (_ c) (taken set! (%sw-rowid-key (first c)) #t)) (List second table))
+      (let ((done
+              ((fn (self cells changes kept entries n)
+                 (if (null? cells) (list (List reverse kept) entries)
+                   (let ((c (first cells)) (set (first changes)))
+                     (if (null? set) (self (rest cells) (rest changes) (pair c kept) entries n)
+                       (let ((old (first c))
+                             (values (%sw-changed (%sw-cell-values c columns) columns alias set name)))
+                         (let ((rowid (%sw-new-rowid old alias set)))
+                           (unless (= rowid old)
+                             (when (taken has? (%sw-rowid-key rowid))
+                               (error (Str8 append "Invalid Error: UNIQUE constraint failed: " name "." key-name)))
+                             (taken del! (%sw-rowid-key old))
+                             (taken set! (%sw-rowid-key rowid) #t))
+                           (when (= (Num remainder n 200) 199) (Heap collect))
+                           (self (rest cells) (rest changes)
+                                 (pair (pair rowid (%sw-record values small)) kept)
+                                 (List map
+                                   (fn (_ ix es)
+                                     (let ((v (%sw-entry (List third ix) columns values rowid)))
+                                       (%sw-entry-in name ix
+                                         (List reject (fn (_ e) (= (rest (List last (first e))) old)) es)
+                                         (pair v (%sw-record v small)))))
+                                   indexes entries)
+                                 (+ n 1))))))))
+               (List second table) changes () entries 0)))
+        (%sw-rewrite! path contents table indexes (%sw-rows-in (first done) ()) (List second done))))))
+
+(provide sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update)
