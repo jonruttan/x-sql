@@ -7,7 +7,7 @@
 ; @license MIT No Attribution (MIT-0)
 ;
 ; A statement that changes a table of a SQLite file, an INSERT, a
-; DELETE or an UPDATE, is answered by writing the file again whole.
+; DELETE, an UPDATE or a DROP, is answered by writing the file again whole.
 ; Every table's and index's cells are read in their order (sql/sqlite), the table's and its indexes' changed, and
 ; each tree packed into fresh pages from its leaves up, the schema last,
 ; on page 1, with the pages its rows now start on.  The pages are written
@@ -38,12 +38,15 @@
 ; theirs whatever the index is on.  An UPDATE makes each row it changes
 ; again, in the rows' order as SQLite does, and puts the row's entries
 ; where they now go: a rowid or a UNIQUE key a row still holds is
-; refused, and a NULL for the rowid's own column.
+; refused, and a NULL for the rowid's own column.  A DROP takes the
+; table's row and its indexes' out of the schema, and their trees with
+; them.
 ;
 ; What this does not write is refused by name: a table made WITHOUT
 ; ROWID, a table a trigger is on, a file in WAL mode or one that vacuums
 ; itself, and a file another program has a journal open on; of an
-; INSERT also a table with AUTOINCREMENT, of an UPDATE a new rowid in one,
+; INSERT and a DROP also a table with AUTOINCREMENT, of an UPDATE a new
+; rowid in one,
 ; and of both a CHECK or a generated column
 ; and an index with a WHERE or on an expression.
 
@@ -1063,4 +1066,29 @@
                (List second table) changes () entries 0)))
         (%sw-rewrite! path contents table indexes (%sw-rows-in (first done) ()) (List second done))))))
 
-(provide sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update)
+; --- a table dropped ---------------------------------------------------------
+
+; The table NAME of the SQLite file at PATH dropped: its row in the
+; schema, its indexes' rows and their trees gone, and every other tree
+; packed again in a file written whole, so no page is left free.  A table
+; made WITHOUT ROWID is dropped as any other.
+(def sql-sqlite-drop
+  (fn (_ path name)
+    (let ((contents (sql-sqlite-contents path)))
+      (let ((header (first contents)) (objects (List ref 3 contents)))
+        (%sw-writable! path header)
+        (let ((table (%sw-table objects name)))
+          (%sw-untriggered! objects name)
+          (when (List any? (fn (_ c) (c get-or #f (lit autoincrement)))
+                  (first (sql-sqlite-definition (%sw-plain (List ref 4 (first table))))))
+            (error "Not implemented Error: dropping a SQLite table with AUTOINCREMENT"))
+          (%sw-rewrite! path
+            (list header (List second contents) (List third contents)
+              (List reject
+                (fn (_ o) (or (eq? o table)
+                              (and (str=? (%sw-plain (first (first o))) "index")
+                                   (str=? (sql-lower (%sw-plain (List third (first o)))) (sql-lower name)))))
+                objects))
+            () () () ()))))))
+
+(provide sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update sql-sqlite-drop)

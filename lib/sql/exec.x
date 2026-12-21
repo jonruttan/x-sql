@@ -30,7 +30,8 @@
 (import sql/zone sql-zone-session!)
 (import sql/files sql-file-read sql-file-write sql-file-stem)
 (import sql/sqlite sql-sqlite-read sql-sqlite-tables sql-sqlite-view sql-sqlite-columns)
-(import sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update)
+(import sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update
+  sql-sqlite-drop)
 (import sql/parse sql-parse)
 (import sql/eval
   sql-eval sql-expr-name sql-scope sql-select-runner! sql-column
@@ -1790,8 +1791,8 @@
               (List second table))))
 
 ; A statement of KIND that writes to the table NAME is refused when the
-; table is the opened file's: of what writes, INSERT, DELETE and UPDATE
-; write the file
+; table is the opened file's: of what writes, INSERT, DELETE, UPDATE and
+; DROP write the file
 (def %sql-writable!
   (fn (_ kind name)
     (when (and (not (%sql-tables has? (%sql-key name))) (not (null? (sql-opened)))
@@ -2027,12 +2028,19 @@
           (let ((table (%sql-table name)))
             (%sql-store! table
               (List append (List third table) (%sql-insert-rows table stmt)))))))
+    ; A table of the opened file is dropped from the file; a view of the
+    ; file is refused in SQLite's words, as DuckDB passes them on
     (method drop (self stmt)
       (let ((name (List second stmt)))
-        (%sql-writable! "DROP" name)
-        (if (%sql-tables has? (%sql-key name))
-          (%sql-tables del! (%sql-key name))
-          (unless (List third stmt) (%sql-table name)))
+        (match
+          ((%sql-file-table? name)
+            (let ((path (List second (sql-opened))))
+              (unless (null? (sql-sqlite-view path name))
+                (error (Str8 append "Invalid Error: Failed to execute query: use DROP VIEW to delete view "
+                                    name)))
+              (sql-sqlite-drop path name)))
+          ((%sql-tables has? (%sql-key name)) (%sql-tables del! (%sql-key name)))
+          ((not (List third stmt)) (%sql-table name)))
         ()))))
 
 ; A statement run.  What a WITH named in a run that raised is not left for
