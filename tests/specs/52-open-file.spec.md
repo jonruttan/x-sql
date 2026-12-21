@@ -4,8 +4,9 @@
 `x -l sql -- file.db` and `.open file.db` open the session on a SQLite
 file (`lib/sql/base.x`, `lib/sql/exec.x`): the file is attached under its
 own name, and its tables are read by their bare names as well. `INSERT`
-into one of its tables and `DELETE` from one write the file
-(57-sqlite-write, 58-sqlite-delete); the other statements that write to
+into one of its tables, `DELETE` from one, `UPDATE` of one and `DROP`
+of one write the file (57-sqlite-write, 58-sqlite-delete,
+59-sqlite-update, 60-sqlite-drop); the other statements that write to
 it are refused.
 
 This is x-sql's own: DuckDB's shell opens a DuckDB file this way, not a
@@ -175,17 +176,7 @@ shouted
 Catalog Error: Table with name nope does not exist!
 ```
 
-### DROP of one of the file's tables is refused, as DuckDB refuses one on a file attached read-only
-
-```x
-(sql "DROP TABLE IF EXISTS customers")
-```
----
-```output
-Invalid Input Error: Cannot execute statement of type "DROP" on database "shop" which is attached in read-only mode!
-```
-
-### COPY FROM, before the file it names is read
+### COPY FROM one of the file's tables is refused, as DuckDB refuses one on a file attached read-only, before the file it names is read
 
 ```x
 (sql "COPY customers FROM 'nope.csv'")
