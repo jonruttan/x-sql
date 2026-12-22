@@ -279,7 +279,7 @@ Binder Error: Can only update base table
 ```
 ---
 ```output
-Not implemented Error: writing to a SQLite table made WITHOUT ROWID
+Not implemented Error: an UPDATE of a SQLite table made WITHOUT ROWID
 ```
 
 ### and the file holds every row as the last UPDATE left it

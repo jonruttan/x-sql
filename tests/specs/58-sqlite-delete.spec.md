@@ -155,7 +155,7 @@ Binder Error: Can only delete from base table
 ```
 ---
 ```output
-Not implemented Error: writing to a SQLite table made WITHOUT ROWID
+Not implemented Error: a DELETE from a SQLite table made WITHOUT ROWID
 ```
 
 ### and its rows are all there

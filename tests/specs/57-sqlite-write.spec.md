@@ -187,13 +187,3 @@ Invalid Error: UNIQUE constraint failed: orders.id
 ```output
 Catalog Error: big_spenders is not an table
 ```
-
-### a table made WITHOUT ROWID, which this does not write yet
-
-```x
-(sql "INSERT INTO products VALUES ('zz', 't', 1.0, 2)")
-```
----
-```output
-Not implemented Error: writing to a SQLite table made WITHOUT ROWID
-```
