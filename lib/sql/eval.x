@@ -175,6 +175,10 @@
           (Str8 append "\"" name "\""))))
     (%sql-key-names get name)))
 
+; NAME as DuckDB writes it in a statement it makes: in double quotes when
+; it is one of DuckDB's keywords or not a bare name
+(def sql-key-name %sql-key-name)
+
 (def %sql-type-name
   (fn (self t)
     (match
@@ -3577,7 +3581,7 @@
 (def sql-null? %sql-null?)
 
 (provide sql/eval
-  sql-eval sql-expr-name sql-scope sql-select-runner! sql-column
+  sql-eval sql-key-name sql-expr-name sql-scope sql-select-runner! sql-column
   sql-column-hidden? sql-column-hide sql-column-node sql-column-index
   sql-aggregated? sql-aggregate-call? sql-common-type sql-cast
   sql-windowed? sql-scope-windowed sql-window-aggregate

@@ -6,8 +6,8 @@
 ; @copyright 2026 Jon Ruttan
 ; @license MIT No Attribution (MIT-0)
 ;
-; A statement that changes a table of a SQLite file, an INSERT, a
-; DELETE, an UPDATE or a DROP, is answered by writing the file again whole.
+; A statement that changes a SQLite file, an INSERT, a DELETE, an
+; UPDATE, a DROP or a CREATE TABLE, is answered by writing the file again whole.
 ; Every table's and index's cells are read in their order (sql/sqlite), the table's and its indexes' changed, and
 ; each tree packed into fresh pages from its leaves up, the schema last,
 ; on page 1, with the pages its rows now start on.  The pages are written
@@ -40,7 +40,9 @@
 ; where they now go: a rowid or a UNIQUE key a row still holds is
 ; refused, and a NULL for the rowid's own column.  A DROP takes the
 ; table's row and its indexes' out of the schema, and their trees with
-; them.
+; them.  A CREATE TABLE puts a row last in the schema, its
+; statement in DuckDB's words and its columns in the types DuckDB gives a
+; SQLite table, and its rows in the table's tree.
 ;
 ; A table made WITHOUT ROWID keeps its rows in an index's tree, in the
 ; order of its PRIMARY KEY, and an INSERT puts each row's record where its
@@ -49,8 +51,9 @@
 ; What this does not write is refused by name: a DELETE from or an UPDATE
 ; of a table made WITHOUT ROWID, an INSERT into one that has an index, a
 ; table a trigger is on, a file in WAL mode or one that vacuums itself,
-; and a file another program has a journal open on; of an INSERT and a
-; DROP a table with AUTOINCREMENT, and of an UPDATE a new rowid in one;
+; and a file another program has a journal open on; of an INSERT, a
+; DROP and a CREATE TABLE that replaces one a table with AUTOINCREMENT,
+; and of an UPDATE a new rowid in one;
 ; and of an INSERT and an UPDATE a CHECK, a generated column and an index
 ; with a WHERE or on an expression.
 
@@ -67,7 +70,7 @@
 (import x/core/logic equal?)
 (import sql/words sql-lower)
 (import sql/number sql-double-to-bytes sql-double-finite?)
-(import sql/eval sql-cast sql-value-text)
+(import sql/eval sql-cast sql-value-text sql-key-name)
 (import sql/sqlite sql-sqlite-contents sql-sqlite-record sql-sqlite-definition
   sql-sqlite-index-definition)
 
@@ -1119,6 +1122,21 @@
 
 ; --- a table dropped ---------------------------------------------------------
 
+; OBJECTS without TABLE, the table NAME's, and its indexes.  A table a
+; trigger is on or with AUTOINCREMENT is refused, DOING it, as SQLite
+; takes rows out of the schema with such a table that this does not.
+(def %sw-without
+  (fn (_ objects table name doing)
+    (%sw-untriggered! objects name)
+    (when (List any? (fn (_ c) (c get-or #f (lit autoincrement)))
+            (first (sql-sqlite-definition (%sw-plain (List ref 4 (first table))))))
+      (error (Str8 append "Not implemented Error: " doing " a SQLite table with AUTOINCREMENT")))
+    (List reject
+      (fn (_ o) (or (eq? o table)
+                    (and (str=? (%sw-plain (first (first o))) "index")
+                         (str=? (sql-lower (%sw-plain (List third (first o)))) (sql-lower name)))))
+      objects)))
+
 ; The table NAME of the SQLite file at PATH dropped: its row in the
 ; schema, its indexes' rows and their trees gone, and every other tree
 ; packed again in a file written whole, so no page is left free.  A table
@@ -1128,18 +1146,80 @@
     (let ((contents (sql-sqlite-contents path)))
       (let ((header (first contents)) (objects (List ref 3 contents)))
         (%sw-writable! path header)
-        (let ((table (%sw-table objects name)))
-          (%sw-untriggered! objects name)
-          (when (List any? (fn (_ c) (c get-or #f (lit autoincrement)))
-                  (first (sql-sqlite-definition (%sw-plain (List ref 4 (first table))))))
-            (error "Not implemented Error: dropping a SQLite table with AUTOINCREMENT"))
-          (%sw-rewrite! path
-            (list header (List second contents) (List third contents)
-              (List reject
-                (fn (_ o) (or (eq? o table)
-                              (and (str=? (%sw-plain (first (first o))) "index")
-                                   (str=? (sql-lower (%sw-plain (List third (first o)))) (sql-lower name)))))
-                objects))
-            () () () ()))))))
+        (%sw-rewrite! path
+          (list header (List second contents) (List third contents)
+            (%sw-without objects (%sw-table objects name) name "dropping"))
+          () () () ())))))
 
-(provide sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update sql-sqlite-drop)
+; --- a table made --------------------------------------------------------------
+
+; The type of sql/eval's that the file keeps a column of the type T in, as
+; DuckDB makes a SQLite table: a whole number of up to 64 bits signed or 32
+; unsigned and a BOOLEAN in a BIGINT, a FLOAT or a DOUBLE in a DOUBLE, a
+; BLOB in a BLOB, and any other in a VARCHAR, as its text
+(def sql-sqlite-type
+  (fn (_ t)
+    (match
+      ((List includes? t (list (lit tinyint) (lit smallint) (lit integer) (lit bigint) (lit boolean)
+                               (lit utinyint) (lit usmallint) (lit uinteger)))
+        (lit bigint))
+      ((List includes? t (list (lit real) (lit double))) (lit double))
+      ((eq? t (lit blob)) (lit blob))
+      (#t (lit varchar)))))
+
+; The word a statement declares the type T of sql-sqlite-type's with
+(def %sw-type-word
+  (fn (_ t)
+    (match
+      ((eq? t (lit bigint)) "BIGINT")
+      ((eq? t (lit double)) "DOUBLE")
+      ((eq? t (lit blob)) "BLOB")
+      (#t "VARCHAR"))))
+
+; The table NAME made in the SQLite file at PATH, as DuckDB makes one: its
+; statement written in DuckDB's words, each of COLUMNS, (NAME TYPE), in the
+; type sql-sqlite-type gives it, and ROWS put in it, each a value to a
+; column, (TYPE . VALUE) of sql/eval's or nil, cast to the column's type in
+; the file.  A table of the name the file has already is replaced, its
+; indexes going with it, and the new table's row goes last in the schema.
+; The file is written whole.
+(def sql-sqlite-create
+  (fn (_ path name columns rows)
+    (let ((contents (sql-sqlite-contents path)))
+      (let ((header (first contents)) (objects (List ref 3 contents)))
+        (%sw-writable! path header)
+        (let ((old (%sw-table objects name))
+              (small (>= (%sw-header-uint header %sw-format-at) 4))
+              (types (List map (fn (_ c) (sql-sqlite-type (List second c))) columns)))
+          (let ((kept (if (null? old) objects (%sw-without objects old name "replacing")))
+                (affinities (List map (fn (_ t) (%sw-affinity (sql-lower (%sw-type-word t)))) types))
+                (sql (Str8 append "CREATE TABLE " name "("
+                       (Str8 join ", "
+                         (List map (fn (_ c t) (Str8 append (sql-key-name (first c)) " " (%sw-type-word t)))
+                                   columns types))
+                       ")")))
+            (%sw-rewrite! path
+              (list header (List second contents) (List third contents)
+                (List append kept
+                  (list
+                    (list (list (pair (lit text) "table") (pair (lit text) name) (pair (lit text) name)
+                                ; a page a tree is packed for, as the schema's row is written
+                                (pair (lit int) 1)
+                                (pair (lit text) sql))
+                          ((fn (self rows rowid cells)
+                             (if (null? rows) (List reverse cells)
+                               (let ((values
+                                       (List map
+                                         (fn (_ v t a)
+                                           (if (or (null? v) (null? (rest v))) ()
+                                             (%sw-affined (%sw-stored (pair t (sql-cast v t))) a)))
+                                         (first rows) types affinities)))
+                                 (when (= (Num remainder rowid 200) 0) (Heap collect))
+                                 (self (rest rows) (+ rowid 1)
+                                       (pair (pair rowid (%sw-record values small)) cells)))))
+                           rows 1 ())
+                          #f))))
+              () () () ())))))))
+
+(provide sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update sql-sqlite-drop
+  sql-sqlite-create sql-sqlite-type)

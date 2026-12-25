@@ -6,8 +6,13 @@ file (`lib/sql/base.x`, `lib/sql/exec.x`): the file is attached under its
 own name, and its tables are read by their bare names as well. `INSERT`
 into one of its tables, `DELETE` from one, `UPDATE` of one and `DROP`
 of one write the file (57-sqlite-write, 58-sqlite-delete,
-59-sqlite-update, 60-sqlite-drop); the other statements that write to
-it are refused.
+59-sqlite-update, 60-sqlite-drop), and `CREATE TABLE` makes its table
+in the file (62-sqlite-create); the other statements that write to it
+are refused. A table the session made before the file was opened is
+read before the file's of the same name.
+
+The cases that make a table in the session let the file go first, so
+that the fixture is never written.
 
 This is x-sql's own: DuckDB's shell opens a DuckDB file this way, not a
 SQLite one.
@@ -88,10 +93,13 @@ SQLite one.
 └───────┘
 ```
 
-### a table made in the session with the same name is read first
+### a table made in the session before the file is opened, with the same name, is read first
 
 ```x
-(sql "CREATE OR REPLACE TABLE customers AS SELECT 'here' AS name; SELECT name FROM customers; DROP TABLE customers")
+(sql "DETACH shop")
+(sql "CREATE OR REPLACE TABLE customers AS SELECT 'here' AS name")
+(sql-open! (Str8 append sql-fixtures "shop.sqlite3"))
+(sql "SELECT name FROM customers; DROP TABLE customers")
 ```
 ---
 ```output
@@ -147,7 +155,10 @@ CREATE TABLE shop.customers(id BIGINT, name VARCHAR, email VARCHAR, joined DATE,
 ### a table made in the session keeps the bare name, and the file's is listed under the file's
 
 ```x
-(%seq (sql "CREATE OR REPLACE TABLE customers AS SELECT 'here' AS name") (sql-eval-line ".tables") (sql "DROP TABLE customers"))
+(sql "DETACH shop")
+(sql "CREATE OR REPLACE TABLE customers AS SELECT 'here' AS name")
+(sql-open! (Str8 append sql-fixtures "shop.sqlite3"))
+(%seq (sql-eval-line ".tables") (sql "DROP TABLE customers"))
 ```
 ---
 ```output
@@ -189,7 +200,10 @@ Invalid Input Error: Cannot execute statement of type "COPY" on database "shop" 
 ### a table made in the session with the same name takes the rows
 
 ```x
-(sql "CREATE OR REPLACE TABLE customers AS SELECT 'here' AS name; INSERT INTO customers VALUES ('also'); SELECT count(*) AS n FROM customers; DROP TABLE customers")
+(sql "DETACH shop")
+(sql "CREATE OR REPLACE TABLE customers AS SELECT 'here' AS name")
+(sql-open! (Str8 append sql-fixtures "shop.sqlite3"))
+(sql "INSERT INTO customers VALUES ('also'); SELECT count(*) AS n FROM customers; DROP TABLE customers")
 ```
 ---
 ```output

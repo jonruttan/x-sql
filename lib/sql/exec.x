@@ -31,7 +31,7 @@
 (import sql/files sql-file-read sql-file-write sql-file-stem)
 (import sql/sqlite sql-sqlite-read sql-sqlite-tables sql-sqlite-view sql-sqlite-columns)
 (import sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update
-  sql-sqlite-drop)
+  sql-sqlite-drop sql-sqlite-create)
 (import sql/parse sql-parse)
 (import sql/eval
   sql-eval sql-expr-name sql-scope sql-select-runner! sql-column
@@ -1901,6 +1901,40 @@
                 (List third read)))
             ()))))))
 
+; A CREATE TABLE STMT in a session opened on a file, which makes the table
+; in the file, as DuckDB makes one in the database it uses: the columns
+; the statement names, or the columns and rows of its select statement.
+; A name the file has a table or a view of already is refused in SQLite's
+; words, as DuckDB passes them on, but for IF NOT EXISTS, which makes
+; nothing, and OR REPLACE, which replaces a table.
+(def %sql-file-create
+  (fn (_ stmt)
+    (let ((path (List second (sql-opened))) (name (List second stmt))
+          (replace (List ref 3 stmt)) (guarded (List ref 4 stmt)))
+      (let ((there (%sql-sqlite-has? path name)) (view (not (null? (sql-sqlite-view path name)))))
+        (match
+          ((and there guarded) ())
+          ((and view replace)
+            (error (Str8 append "Invalid Error: Failed to execute query: use DROP VIEW to delete view " name)))
+          ((and there (not replace))
+            (error (Str8 append "Invalid Error: Failed to execute query: " (if view "view " "table ")
+                                name " already exists")))
+          (#t
+            (let ((result (if (symbol? (first (List third stmt)))
+                            (%sql-query-result (List third stmt) ())
+                            ())))
+              (let ((columns (if (null? result) (List third stmt)
+                               (List map (fn (_ n t) (list n t)) (first result) (List second result)))))
+                (%sql-distinct-columns columns)
+                (sql-sqlite-create path name columns
+                  (if (null? result) ()
+                    (List map
+                      (fn (_ row)
+                        (List map (fn (_ v c) (if (or (null? v) (null? (rest v))) () (pair (List second c) (rest v))))
+                                  row columns))
+                      (List third result))))))))
+        ()))))
+
 ; TABLE with ROWS for its rows
 (def %sql-store!
   (fn (_ table rows)
@@ -2001,8 +2035,11 @@
                 (List reject
                   (fn (_ row) (eq? (sql-truth (sql-eval where (sql-scope columns row () ()))) #t))
                   (List third table))))))))
-    ; A table made AS a select statement has its columns and its rows
+    ; A table made AS a select statement has its columns and its rows.  In
+    ; a session opened on a file the table is made in the file.
     (method create (self stmt)
+      (if (not (null? (sql-opened)))
+        (%sql-file-create stmt)
       (let ((name (List second stmt)))
         (let ((result (if (symbol? (first (List third stmt)))
                         (%sql-query-result (List third stmt) ())
@@ -2020,7 +2057,7 @@
               ((not (List ref 4 stmt))
                 (error (Str8 str "Catalog Error: Table with name \"" name
                                  "\" already exists!"))))
-            ()))))
+            ())))))
     (method insert (self stmt)
       (let ((name (List second stmt)))
         (if (%sql-file-table? name)
