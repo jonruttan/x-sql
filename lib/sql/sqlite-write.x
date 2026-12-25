@@ -45,11 +45,12 @@
 ; SQLite table, and its rows in the table's tree.
 ;
 ; A table made WITHOUT ROWID keeps its rows in an index's tree, in the
-; order of its PRIMARY KEY, and an INSERT puts each row's record where its
-; key goes.
+; order of its PRIMARY KEY: an INSERT puts each row's record where its
+; key goes, a DELETE takes records out, and an UPDATE changes one row at a
+; time in the key's order and moves its record where its key now goes.
 ;
-; What this does not write is refused by name: a DELETE from or an UPDATE
-; of a table made WITHOUT ROWID, an INSERT into one that has an index, a
+; What this does not write is refused by name: a write to a table made
+; WITHOUT ROWID that has an index, a
 ; table a trigger is on, a file in WAL mode or one that vacuums itself,
 ; and a file another program has a journal open on; of an INSERT, a
 ; DROP and a CREATE TABLE that replaces one a table with AUTOINCREMENT,
@@ -856,51 +857,69 @@
                 (List map (fn (_ row) (pair (first row) (%sw-record (List second row) small))) placed))
               entries)))))))
 
-; An insertion into a table made WITHOUT ROWID, whose tree is an index's
-; keyed by its PRIMARY KEY (KEYS, as sql/sqlite reads them): each row's
-; record has the key's columns first, in the key's order, then the rest in
-; the table's, and goes where its key puts it.  A key's column is NOT
-; NULL, as SQLite holds it of such a table, and a second row with a key
-; there is refused.  An index on such a table is refused by name, as the
-; entries of one end in the key and not in a rowid.
-(def %sw-keyed-insert!
-  (fn (_ path contents objects table columns keys small name given rows)
+; The index's tree a table made WITHOUT ROWID keeps its rows in, keyed by
+; its PRIMARY KEY (from KEYS, as sql/sqlite reads them), as (IX ORDER):
+; IX as %sw-indexes gives one, the key's columns with their COLLATE, and
+; ORDER the places of COLUMNS a record holds, the key's first in the
+; key's order and then the rest in the table's.  An index on such a table
+; is refused by name, as the entries of one end in the key and not in a
+; rowid.
+(def %sw-keyed
+  (fn (_ objects table columns keys name)
     (when (List any? (fn (_ o) (and (str=? (%sw-plain (first (first o))) "index")
                                     (str=? (sql-lower (%sw-plain (List third (first o)))) (sql-lower name))))
                      objects)
       (error "Not implemented Error: writing to a SQLite table made WITHOUT ROWID that has an index"))
     (let ((named (fn (_ k) (List find-index (fn (_ c) (str=? (sql-lower (c get (lit name))) (sql-lower (first k))))
-                                            columns))))
-      (let ((primary (List second (List find (fn (_ k) (eq? (first k) (lit primary))) keys))))
-        (let ((places (List map named primary)))
-          (let ((ix (list table #t
-                      (List map
-                        (fn (_ k i)
-                          (if (null? (List second k))
-                            (list (first k) ((List ref i columns) get-or () (lit collate)) (List third k))
-                            k))
-                        primary places)))
-                (order (List append places
-                         (List reject (fn (_ i) (List includes? i places)) (List range 0 (List length columns))))))
-            (%sw-rewrite! path contents () (list ix) ()
-              (list
-                ((fn (self rows entries n)
-                   (if (null? rows) entries
-                     (let ((stored (%sw-row-values columns () given (first rows) name)))
-                       (List for-each
-                         (fn (_ i)
-                           (when (null? (List ref i stored))
-                             (error (Str8 append "Invalid Error: NOT NULL constraint failed: " name "."
-                                                 ((List ref i columns) get (lit name))))))
-                         (List sort (fn (_ a b) (< a b)) places))
-                       (let ((record (List map (fn (_ i) (List ref i stored)) order)))
-                         (when (= (Num remainder n 200) 199) (Heap collect))
-                         (self (rest rows)
-                               (%sw-entry-in name ix entries (pair record (%sw-record record small)))
-                               (+ n 1))))))
-                 rows
-                 (List map (fn (_ c) (pair (sql-sqlite-record (first (rest c))) (rest c))) (List second table))
-                 0)))))))))
+                                            columns)))
+          (primary (List second (List find (fn (_ k) (eq? (first k) (lit primary))) keys))))
+      (let ((places (List map named primary)))
+        (list (list table #t
+                (List map
+                  (fn (_ k i)
+                    (if (null? (List second k))
+                      (list (first k) ((List ref i columns) get-or () (lit collate)) (List third k))
+                      k))
+                  primary places))
+              (List append places
+                (List reject (fn (_ i) (List includes? i places)) (List range 0 (List length columns)))))))))
+
+; RECORD, a row's values in a keyed table's ORDER, refused when one of
+; its key's KEYS-many first values is NULL, as SQLite holds a key's
+; column of such a table NOT NULL
+(def %sw-keyed-not-null!
+  (fn (_ record order keys columns name)
+    (List for-each
+      (fn (_ v i)
+        (when (null? v)
+          (error (Str8 append "Invalid Error: NOT NULL constraint failed: " name "."
+                              ((List ref i columns) get (lit name))))))
+      (List take keys record) (List take keys order))))
+
+; The entries of TABLE, a keyed table's, as %sw-entry-in takes them
+(def %sw-keyed-entries
+  (fn (_ table)
+    (List map (fn (_ c) (pair (sql-sqlite-record (first (rest c))) (rest c))) (List second table))))
+
+; An insertion into a table made WITHOUT ROWID: each row's record in the
+; table's ORDER, as %sw-keyed gives it, put where its key puts it, and a
+; second row with a key there refused.
+(def %sw-keyed-insert!
+  (fn (_ path contents objects table columns keys small name given rows)
+    (let ((keyed (%sw-keyed objects table columns keys name)))
+      (let ((ix (first keyed)) (order (List second keyed)))
+        (%sw-rewrite! path contents () (list ix) ()
+          (list
+            ((fn (self rows entries n)
+               (if (null? rows) entries
+                 (let ((stored (%sw-row-values columns () given (first rows) name)))
+                   (let ((record (List map (fn (_ i) (List ref i stored)) order)))
+                     (%sw-keyed-not-null! record order (List length (List third ix)) columns name)
+                     (when (= (Num remainder n 200) 199) (Heap collect))
+                     (self (rest rows)
+                           (%sw-entry-in name ix entries (pair record (%sw-record record small)))
+                           (+ n 1))))))
+             rows (%sw-keyed-entries table) 0)))))))
 
 ; ENTRY put into ENTRIES, an index's in their order, where it goes: a
 ; second one with the key of an entry of a UNIQUE index refused
@@ -979,9 +998,13 @@
         (%sw-writable! path header)
         (let ((table (%sw-table objects name)))
           (%sw-untriggered! objects name)
-          (when (List third (sql-sqlite-definition (%sw-plain (List ref 4 (first table)))))
-            (error "Not implemented Error: a DELETE from a SQLite table made WITHOUT ROWID"))
-          (if (not (List any? (fn (_ g) g) gone)) ()
+          (let ((made (sql-sqlite-definition (%sw-plain (List ref 4 (first table))))))
+          (match
+            ((not (List any? (fn (_ g) g) gone)) ())
+            ((List third made)
+              (%sw-keyed-delete! path contents objects table (first made) (List second made)
+                                 (%sw-plain (List second (first table))) gone))
+            (#t
             (let ((lost (Dict make)) (cells (List second table))
                   (name (%sw-plain (List second (first table)))))
               (List map (fn (_ c g) (when g (lost set! (%sw-rowid-key (first c)) #t))) cells gone)
@@ -1002,7 +1025,18 @@
                         (fn (_ e) (lost has? (%sw-rowid-key (rest (List last (first e))))))
                         (List map (fn (_ c) (pair (sql-sqlite-record (first (rest c))) (rest c)))
                                   (List second (first ix)))))
-                    indexes))))))))))
+                    indexes))))))))))))
+
+; A deletion from a table made WITHOUT ROWID: its entries without the
+; ones GONE says go, in the order they were
+(def %sw-keyed-delete!
+  (fn (_ path contents objects table columns keys name gone)
+    (%sw-rewrite! path contents () (list (first (%sw-keyed objects table columns keys name))) ()
+      (list
+        ((fn (self es gs kept)
+           (if (null? es) (List reverse kept)
+             (self (rest es) (rest gs) (if (first gs) kept (pair (first es) kept)))))
+         (%sw-keyed-entries table) gone ())))))
 
 ; --- rows changed ------------------------------------------------------------
 
@@ -1067,8 +1101,6 @@
           (let ((made (sql-sqlite-definition (%sw-plain (List ref 4 (first table))))))
             (let ((columns (first made)) (name (%sw-plain (List second (first table))))
                   (alias (List find-index (fn (_ c) (c get (lit rowid))) (first made))))
-              (when (List third made)
-                (error "Not implemented Error: an UPDATE of a SQLite table made WITHOUT ROWID"))
               (when (or (List ref 3 made) (List any? (fn (_ c) (c get-or #f (lit check))) columns))
                 (error "Not implemented Error: writing to a SQLite table with a CHECK"))
               (when (List any? (fn (_ c) (c get-or #f (lit generated))) columns)
@@ -1077,10 +1109,15 @@
                          ((List ref alias columns) get-or #f (lit autoincrement))
                          (List any? (fn (_ set) (List any? (fn (_ s) (= (first s) alias)) set)) changes))
                 (error "Not implemented Error: changing the rowid of a SQLite table with AUTOINCREMENT"))
-              (if (List all? null? changes) ()
-                (%sw-update! path contents table columns
-                  (%sw-indexes objects name columns (List second made))
-                  alias small name changes)))))))))
+              (match
+                ((List all? null? changes) ())
+                ((List third made)
+                  (%sw-keyed-update! path contents objects table columns (List second made)
+                                     small name changes))
+                (#t
+                  (%sw-update! path contents table columns
+                    (%sw-indexes objects name columns (List second made))
+                    alias small name changes))))))))))
 
 ; The update itself: each changed row's record made again and its
 ; entries in each index put where they now go, every tree packed again
@@ -1119,6 +1156,35 @@
                                  (+ n 1))))))))
                (List second table) changes () entries 0)))
         (%sw-rewrite! path contents table indexes (%sw-rows-in (first done) ()) (List second done))))))
+
+; An update of a table made WITHOUT ROWID: each changed row's record made
+; again, in the table's ORDER as %sw-keyed gives it, and put where its
+; key now goes, one row at a time in the key's order, as SQLite changes
+; them, so a key is refused when a row not yet changed holds it
+(def %sw-keyed-update!
+  (fn (_ path contents objects table columns keys small name changes)
+    (let ((keyed (%sw-keyed objects table columns keys name)))
+      (let ((ix (first keyed)) (order (List second keyed)))
+        (let ((stored (List map (fn (_ i) (List ref i columns)) order))
+              (key-count (List length (List third ix)))
+              (cells (%sw-keyed-entries table)))
+          (%sw-rewrite! path contents () (list ix) ()
+            (list
+              ((fn (self left changes entries n)
+                 (if (null? left) entries
+                   (let ((e (first left)) (set (first changes)))
+                     (if (null? set) (self (rest left) (rest changes) entries n)
+                       (let ((record (%sw-changed
+                                       (%sw-cell-values (pair () (rest e)) stored) stored ()
+                                       (List map (fn (_ s) (pair (List index-of (first s) order) (rest s))) set)
+                                       name)))
+                         (%sw-keyed-not-null! record order key-count columns name)
+                         (when (= (Num remainder n 200) 199) (Heap collect))
+                         (self (rest left) (rest changes)
+                               (%sw-entry-in name ix (List reject (fn (_ x) (eq? x e)) entries)
+                                             (pair record (%sw-record record small)))
+                               (+ n 1)))))))
+               cells changes cells 0))))))))
 
 ; --- a table dropped ---------------------------------------------------------
 
