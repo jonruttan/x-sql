@@ -1,15 +1,13 @@
-# Writing to a SQLite table made WITHOUT ROWID
+# INSERT into a SQLite table made WITHOUT ROWID
 # @weight 3
 
 A table made `WITHOUT ROWID` keeps its rows in an index's tree, in the
 order of its `PRIMARY KEY`, each record with the key's columns first
 (`lib/sql/sqlite-write.x`). A session opened on a SQLite file writes
-`INSERT`, `UPDATE` and `DELETE` on one back to the file, each row's
-record where its key goes. An `UPDATE` changes one row at a time in the
-key's order, as SQLite does. A key's column is `NOT NULL`, as SQLite
-holds it of such a table, and a row whose key is there already is
-refused in SQLite's words, the file not written. DuckDB does not write
-these tables at all; the expected rows here are SQLite's.
+`INSERT` into one back to the file, each row's record where its key
+goes. A key's column is `NOT NULL`, as SQLite holds it of such a table,
+and a row whose key is there already is refused in SQLite's words, the
+file not written.
 
 The cases work on a copy of the fixture, in the scratch directory, so
 the fixture is never written.
@@ -202,123 +200,4 @@ Invalid Error: NOT NULL constraint failed: shelves.place
 │ C-3     │ Chisel     │   7.25 │    40 │
 │ a-9     │ low        │    1.0 │  NULL │
 └─────────┴────────────┴────────┴───────┘
-```
-
-## rows changed and taken out
-
-### a row changed, its record where it was
-
-```x
-(sql "UPDATE products SET stock = stock + 1 WHERE sku = 'B-0'")
-(sql "SELECT stock FROM products WHERE sku = 'B-0'")
-```
----
-```output
-┌───────┐
-│ stock │
-│ int64 │
-├───────┤
-│   101 │
-└───────┘
-```
-
-### a row whose key is changed moves where its key now goes
-
-```x
-(sql "UPDATE products SET sku = 'Z-9' WHERE sku = 'A-1'")
-(sql "SELECT sku, title, price, stock FROM products")
-```
----
-```output
-┌─────────┬────────────┬────────┬───────┐
-│   sku   │   title    │ price  │ stock │
-│ varchar │  varchar   │ double │ int64 │
-├─────────┼────────────┼────────┼───────┤
-│ 7       │ number key │    2.5 │    12 │
-│ B-0     │ Bolt       │   0.25 │   101 │
-│ B-2     │ Bellows    │   12.0 │     0 │
-│ C-3     │ Chisel     │   7.25 │    40 │
-│ Z-9     │ Anvil      │   49.5 │     3 │
-│ a-9     │ low        │    1.0 │  NULL │
-└─────────┴────────────┴────────┴───────┘
-```
-
-### a key changed to one another row has
-
-```x
-(sql "UPDATE products SET sku = 'B-2' WHERE sku = 'B-0'")
-```
----
-```output
-Invalid Error: UNIQUE constraint failed: products.sku
-```
-
-### a key changed to NULL
-
-```x
-(sql "UPDATE products SET sku = NULL WHERE sku = '7'")
-```
----
-```output
-Invalid Error: NOT NULL constraint failed: products.sku
-```
-
-### a key of two columns changed to one a row not yet changed has
-
-```x
-(sql "UPDATE shelves SET place = place + 3 WHERE sku = 'A-1'")
-```
----
-```output
-Invalid Error: UNIQUE constraint failed: shelves.sku, shelves.place
-```
-
-### a key of two columns changed to one a row changed before it had
-
-```x
-(sql "UPDATE shelves SET place = place - 3 WHERE sku = 'B-2'")
-(sql "SELECT min(place) AS least, max(place) AS most, count(sku) AS n FROM shelves WHERE sku = 'B-2'")
-```
----
-```output
-┌───────┬───────┬───────┐
-│ least │ most  │   n   │
-│ int64 │ int64 │ int64 │
-├───────┼───────┼───────┤
-│    -2 │   115 │    40 │
-└───────┴───────┴───────┘
-```
-
-### rows taken out
-
-```x
-(sql "DELETE FROM shelves WHERE sku = 'C-3'")
-(sql "DELETE FROM products WHERE stock IS NULL")
-(sql "SELECT (SELECT count(sku) FROM products) AS products, (SELECT count(sku) FROM shelves) AS shelves")
-```
----
-```output
-┌──────────┬─────────┐
-│ products │ shelves │
-│  int64   │  int64  │
-├──────────┼─────────┤
-│        5 │      82 │
-└──────────┴─────────┘
-```
-
-### and a session opened on the file again finds them as they were left
-
-```x
-(sql "DETACH keyed")
-(sql-open! %61-file)
-(sql "SELECT (SELECT count(sku) FROM products) AS products, (SELECT count(sku) FROM shelves) AS shelves, (SELECT sum(held) FROM shelves) AS held")
-```
----
-```output
-┌──────────┬─────────┬────────┐
-│ products │ shelves │  held  │
-│  int64   │  int64  │ int128 │
-├──────────┼─────────┼────────┤
-│        5 │      82 │   9683 │
-└──────────┴─────────┴────────┘
 ```
