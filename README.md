@@ -157,7 +157,7 @@ What is built:
   file.db` (or `sqlite://file.db`, `sqlite3://file.db`) or by `.open
   file.db` at the prompt, has it attached under its own name and reads its
   tables by their bare names too, which is how `.tables` and `.schema`
-  show them; a table made in the session with the same name is read first. `INSERT` into one of the file's tables writes the file, one made `WITHOUT ROWID` too, its indexes kept and its `NOT NULL`, `UNIQUE` and `PRIMARY KEY` held as SQLite holds them, a statement whose rows break one writing none of them, `DELETE` from one takes its rows out of the file and out of its indexes, `UPDATE` of one changes its rows in the file a row at a time, as SQLite does, its indexes kept with them, and `DROP TABLE` of one takes it and its indexes out of the file; the other statements that write to one of its tables are refused as DuckDB refuses one on a file attached read-only, and an empty file, as SQLite makes one before anything is written to it, is a database with no tables. Either way a table is read from the file's
+  show them; a table made in the session before the file was opened, with the same name, is read first. `INSERT` into one of the file's tables writes the file, one made `WITHOUT ROWID` too, its indexes kept and its `NOT NULL`, `UNIQUE` and `PRIMARY KEY` held as SQLite holds them, a statement whose rows break one writing none of them, `DELETE` from one takes its rows out of the file and out of its indexes, `UPDATE` of one changes its rows in the file a row at a time, as SQLite does, its indexes kept with them, `DROP TABLE` of one takes it and its indexes out of the file, and `CREATE TABLE`, with its columns or `AS` a select statement, makes the table in the file, its columns in the types DuckDB gives a SQLite table; the other statements that write to one of its tables are refused as DuckDB refuses one on a file attached read-only, and an empty file, as SQLite makes one before anything is written to it, is a database with no tables. Either way a table is read from the file's
   pages, its columns in DuckDB's types for their declared ones, a table
   made `WITHOUT ROWID` from the index its rows are in, and a view by
   running the statement the file keeps for it. `COPY table TO 'file'`, `COPY
@@ -242,10 +242,9 @@ In this order:
 
 1. DuckDB's friendlier forms: a Parquet file's Zstandard pages, once
    x-lang's decoder reads them from a state image.
-2. Writing a SQLite file the rest of the way: `CREATE` of a table
-   in the file, and `DELETE` from and `UPDATE` of a table made
-   `WITHOUT ROWID`, so that a session opened on a file keeps what it
-   does there.
+2. Writing a SQLite file the rest of the way: `DELETE` from and
+   `UPDATE` of a table made `WITHOUT ROWID`, so that a session opened
+   on a file keeps what it does there.
 
 ## Tests
 
