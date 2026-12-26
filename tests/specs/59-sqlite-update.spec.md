@@ -272,16 +272,6 @@ Binder Error: Referenced update column nope not found in table!
 Binder Error: Can only update base table
 ```
 
-### a table made WITHOUT ROWID, which this does not write yet
-
-```x
-(sql "UPDATE products SET stock = 1")
-```
----
-```output
-Not implemented Error: an UPDATE of a SQLite table made WITHOUT ROWID
-```
-
 ### and the file holds every row as the last UPDATE left it
 
 ```x

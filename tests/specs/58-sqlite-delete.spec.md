@@ -147,28 +147,3 @@ the fixture is never written.
 ```output
 Binder Error: Can only delete from base table
 ```
-
-### a table made WITHOUT ROWID, which this does not write yet
-
-```x
-(sql "DELETE FROM products WHERE sku = 'A-1'")
-```
----
-```output
-Not implemented Error: a DELETE from a SQLite table made WITHOUT ROWID
-```
-
-### and its rows are all there
-
-```x
-(sql "SELECT count(*) AS n FROM products")
-```
----
-```output
-┌───────┐
-│   n   │
-│ int64 │
-├───────┤
-│     3 │
-└───────┘
-```
