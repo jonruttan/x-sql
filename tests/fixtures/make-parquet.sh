@@ -17,7 +17,8 @@
 #                         pages as they are
 #   types-gzip.parquet    the same table, its pages in gzip
 #   types-snappy.parquet  the same table, its pages in Snappy
-#   types-zstd.parquet    the same table in Zstandard, which is refused by name
+#   types-zstd.parquet    the same table, its pages in Zstandard
+#   types-lz4.parquet     the same table in LZ4, which is refused by name
 #   many.parquet          a dictionary page and the numbers of its values,
 #                         a column that holds no NULL, a FLOAT
 #   groups.parquet        three row groups
@@ -37,7 +38,7 @@
 
 set -eu
 cd "$(dirname "$0")"
-rm -f types.parquet types-gzip.parquet types-snappy.parquet types-zstd.parquet many.parquet groups.parquet v2.parquet \
+rm -f types.parquet types-gzip.parquet types-snappy.parquet types-zstd.parquet types-lz4.parquet many.parquet groups.parquet v2.parquet \
   snappy.parquet v2-snappy.parquet nested.parquet nested-v2.parquet nested-many.parquet map.parquet
 
 duckdb -no-agent <<'SQL'
@@ -51,6 +52,7 @@ COPY t TO 'types.parquet' (FORMAT parquet, COMPRESSION uncompressed);
 COPY t TO 'types-gzip.parquet' (FORMAT parquet, COMPRESSION gzip);
 COPY t TO 'types-snappy.parquet' (FORMAT parquet, COMPRESSION snappy);
 COPY t TO 'types-zstd.parquet' (FORMAT parquet, COMPRESSION zstd);
+COPY t TO 'types-lz4.parquet' (FORMAT parquet, COMPRESSION lz4_raw);
 
 CREATE TABLE m (n INTEGER NOT NULL, colour VARCHAR NOT NULL, w FLOAT, flag BOOLEAN NOT NULL);
 INSERT INTO m SELECT x, ['red','green','blue'][1 + x % 3], CASE WHEN x % 5 = 0 THEN NULL ELSE (x / 4)::FLOAT END, x % 2 = 0 FROM range(0, 40) r(x);
