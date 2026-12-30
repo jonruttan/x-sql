@@ -28,7 +28,7 @@ here.
 
 ## Status
 
-Pre-release: no release has been cut. Paired with x-lang v0.70.0
+Pre-release: no release has been cut. Paired with x-lang v0.73.0
 (`bundle.xon` is the checkable row).
 
 What is built:
@@ -148,7 +148,7 @@ What is built:
   holds. `FROM
   'people.parquet'` and `read_parquet`: a Parquet file
   (`lib/sql/parquet.x`), its columns flat or inside lists and structs, its pages plain, dictionary encoded, as differences,
-  as texts by their shared starts or as split streams, as they are or in Snappy or gzip, its columns in DuckDB's types for what the file says
+  as texts by their shared starts or as split streams, as they are or in Snappy, gzip or Zstandard, its columns in DuckDB's types for what the file says
   they are; a map, another compression and another encoding are refused
   by name. `ATTACH 'file.db' AS shop` names a SQLite database file, whose
   tables are then `shop.customers`, in `.tables` and `.schema` too, until
@@ -238,10 +238,7 @@ answered differently.
 
 ## Planned
 
-In this order:
-
-1. DuckDB's friendlier forms: a Parquet file's Zstandard pages, once
-   x-lang's decoder reads them from a state image.
+Nothing is planned now.
 
 ## Tests
 

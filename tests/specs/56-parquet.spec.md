@@ -3,7 +3,8 @@
 
 A Parquet file's name in a `FROM`, and `read_parquet`, read it as a table
 (`lib/sql/parquet.x`): its footer, its pages plain or by a dictionary, as
-they are or in Snappy or gzip, and its columns in the types the file says,
+they are or in Snappy, gzip or Zstandard, and its columns in the types the
+file says,
 lists and structs among them.
 `sql-files` is the harness's: a case's statements with `{F}` in them as
 the bundle's `tests/fixtures/`.  The files were written by DuckDB, with
@@ -54,6 +55,23 @@ Expected output is DuckDB 2.0.1's own, taken from `duckdb -no-agent -c`, unless 
 
 ```x
 (sql-files "SELECT i, name, day, price FROM '{F}types-snappy.parquet' WHERE i IS NOT NULL ORDER BY i DESC")
+```
+---
+```output
+┌───────┬─────────┬────────────┬───────────────┐
+│   i   │  name   │    day     │     price     │
+│ int32 │ varchar │    date    │ decimal(10,2) │
+├───────┼─────────┼────────────┼───────────────┤
+│     4 │ ann     │ 2000-02-29 │   99999999.99 │
+│     2 │ bob     │ 1969-12-31 │         -0.05 │
+│     1 │ ann     │ 2024-01-02 │         12.34 │
+└───────┴─────────┴────────────┴───────────────┘
+```
+
+### Zstandard pages hold the same
+
+```x
+(sql-files "SELECT i, name, day, price FROM '{F}types-zstd.parquet' WHERE i IS NOT NULL ORDER BY i DESC")
 ```
 ---
 ```output
@@ -395,14 +413,14 @@ a struct that is NULL and one whose field is.
 
 These are x-sql's own: DuckDB reads each.
 
-### a file in Zstandard is refused by the compression's name
+### a file in LZ4 is refused by the compression's name
 
 ```x
-(sql-files "FROM '{F}types-zstd.parquet'")
+(sql-files "FROM '{F}types-lz4.parquet'")
 ```
 ---
 ```output
-Not implemented Error: a Parquet file compressed with ZSTD
+Not implemented Error: a Parquet file compressed with LZ4_RAW
 ```
 
 ### a map is refused by name
