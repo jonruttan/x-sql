@@ -117,7 +117,9 @@ What is built:
   that may name the columns too (`AS s(p, q)`),
   `WHERE`, `ORDER BY` with `ASC`, `DESC` and `NULLS FIRST` or `LAST`,
   `LIMIT` and `OFFSET`; and DuckDB's order, `FROM t` alone or
-  `FROM t SELECT ...`.
+  `FROM t SELECT ...`. `VALUES (1, 'a'), (2, 'b')` is a table: after
+  `FROM`, in parentheses, or as a statement of its own, its columns
+  `col0`, `col1` and on unless an alias names them.
 - **Star lists.** After `*` or `t.*`: `EXCLUDE (column, ...)` leaves
   columns out, `REPLACE (expression AS column, ...)` puts an expression in
   a column's place, and `RENAME (column AS name, ...)` shows a column

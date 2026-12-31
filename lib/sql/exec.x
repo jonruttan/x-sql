@@ -1692,6 +1692,33 @@
                 ((class-static-ref SqlSet (List second stmt)) SqlSet
                  (as-types left) (as-types right) (List third stmt))))))))
 
+; --- VALUES ------------------------------------------------------------------
+
+; Whether E is a string written as it is, which DuckDB casts to the type
+; of the other values of its column rather than counting its own
+(def %sql-text-literal? (fn (_ e) (eq? (first e) (lit str))))
+
+; The rows of a VALUES STMT as a result: its columns col0, col1 and on,
+; each in the type its values share, a string written as it is not
+; counted unless the others are all NULL, and each value cast to it
+(def %sql-values-result
+  (fn (_ stmt outer)
+    (let ((exprs (List second stmt)))
+      (let ((rows (let ((scope (sql-scope () () () outer)))
+                    (List map (fn (_ row) (List map (fn (_ e) (sql-eval e scope)) row)) exprs))))
+        (let ((types
+                (List map
+                  (fn (_ column)
+                    (let ((type-of (fn (_ cs) (sql-common-type (List map (fn (_ c) (first (rest c))) cs)))))
+                      (let ((t (type-of (List reject (fn (_ c) (%sql-text-literal? (first c))) column))))
+                        (if (eq? t (lit null)) (type-of column) t))))
+                  (List transpose
+                    (List map (fn (_ es vs) (List map pair es vs)) exprs rows)))))
+          (list (List map (fn (_ i) (Str8 str "col" i)) (List range 0 (List length types)))
+                types
+                (List map (fn (_ row) (List map (fn (_ v t) (pair t (sql-cast v t))) row types))
+                          rows)))))))
+
 ; --- WITH --------------------------------------------------------------------
 
 ; A FROM's ENTRY names the table KEY, a name in lower case
@@ -1765,6 +1792,7 @@
 
 (def %sql-query-result
   (fn (_ stmt outer)
+    (if (eq? (first stmt) (lit values)) (%sql-values-result stmt outer)
     (if (eq? (first stmt) (lit set)) (%sql-set-result stmt outer)
     (if (eq? (first stmt) (lit with))
       (let ((names (List map (fn (_ t) (%sql-key (first t))) (List second stmt))))
@@ -1780,7 +1808,7 @@
                 (if (null? was) (%sql-withs del! name) (%sql-withs set! name was)))
               names hidden)
             result)))
-      (%sql-select-result stmt outer)))))
+      (%sql-select-result stmt outer))))))
 
 (sql-select-runner! %sql-query-result)
 
@@ -1947,6 +1975,7 @@
     (method select (self stmt) (%sql-query-result stmt ()))
     (method with (self stmt) (%sql-query-result stmt ()))
     (method set (self stmt) (%sql-query-result stmt ()))
+    (method values (self stmt) (%sql-query-result stmt ()))
     ; Every SET is worked out from the row as it was
     ; A setting of the session: its time zone, the one there is
     (method setting (self stmt)
