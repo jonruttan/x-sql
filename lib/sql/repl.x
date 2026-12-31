@@ -28,7 +28,7 @@
 (import sql/lex sql-lex)
 (import sql/syntax sql-syntax-rules sql-syntax-classes)
 (import sql/base
-  sql-run sql-error-text sql-connect! sql-open! sql-disconnect! sql-connection
+  sql-run sql-run-input sql-error-text sql-connect! sql-open! sql-disconnect! sql-connection
   sql-connection-secure? sql-server-tables sql-server-columns
   sql-server-column-names)
 (import sql/exec sql-table-names sql-table-columns sql-attached sql-opened)
@@ -564,7 +564,10 @@
             (pair (lit %repl-paint) sql-paint)
             (pair (lit %repl-marks) sql-marks)
             (pair (lit %repl-complete) sql-complete)
-            (pair (lit %repl-eval-line) sql-eval-line)))))
+            (pair (lit %repl-eval-line) sql-eval-line)
+            ; a caller with no prompt (Lang run, run-input): the source is on
+            ; the reader's input, and the answer is the last result
+            (pair (lit %repl-eval-input) sql-run-input)))))
 
 ; What the painter holds is of the process that made it: a state image
 ; loaded elsewhere makes its own
