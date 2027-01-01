@@ -427,6 +427,48 @@
                sql-micros-day))
           (- (* index (List third unit)) (List ref 3 unit)))))))
 
+; The time from EARLIER to LATER as years, months and days are counted on a
+; calendar: whole months, then days, then the time.  A day short is one of
+; the earlier's month, and the other way round it is all below zero.
+(def sql-moments-apart
+  (fn (self later earlier)
+    (if (< later earlier) (sql-interval-negated (self earlier later))
+      (let ((clock (- (sql-floor-mod later sql-micros-day) (sql-floor-mod earlier sql-micros-day)))
+            (to (sql-civil (sql-floor-div later sql-micros-day)))
+            (from (sql-civil (sql-floor-div earlier sql-micros-day))))
+        (let ((days (- (List third to) (List third from) (if (< clock 0) 1 0)))
+              (months (- (+ (* 12 (first to)) (List second to))
+                         (+ (* 12 (first from)) (List second from)))))
+          (list (if (< days 0) (- months 1) months)
+                (if (< days 0) (+ days (sql-month-days (first from) (List second from))) days)
+                (if (< clock 0) (+ clock sql-micros-day) clock)))))))
+
+; --- buckets -----------------------------------------------------------------
+
+; Where buckets are counted from when nothing says: 2000, for a width of
+; months, and its first Monday for a shorter one
+(def sql-bucket-origin-months (* (sql-days 2000 1 1) sql-micros-day))
+(def sql-bucket-origin (* (sql-days 2000 1 3) sql-micros-day))
+
+; The month a moment is in, counted from year 0
+(def %sql-month-index
+  (fn (_ micros)
+    (let ((civil (sql-civil (sql-floor-div micros sql-micros-day))))
+      (+ (* 12 (first civil)) (- (List second civil) 1)))))
+
+; The start of the bucket the moment MICROS is in, each WIDTH microseconds
+; and one beginning at ORIGIN
+(def sql-bucket-start
+  (fn (_ micros width origin)
+    (+ origin (* (sql-floor-div (- micros origin) width) width))))
+
+; The same of a WIDTH in months: each begins with the month, whatever day
+; ORIGIN is
+(def sql-bucket-start-months
+  (fn (_ micros width origin)
+    (let ((index (sql-bucket-start (%sql-month-index micros) width (%sql-month-index origin))))
+      (* (sql-days (sql-floor-div index 12) (+ (sql-floor-mod index 12) 1) 1) sql-micros-day))))
+
 (provide sql/time
   sql-micros-second sql-micros-minute sql-micros-hour sql-micros-day
   sql-floor-div sql-floor-mod sql-civil sql-days sql-month-days sql-add-months
@@ -435,4 +477,6 @@
   sql-interval-units sql-interval-of sql-interval-add sql-interval-times
   sql-interval-negated sql-timestamp-plus sql-micros-interval
   sql-interval-micros sql-day-names sql-month-names sql-day-of-year
-  sql-iso-week sql-part-name sql-moment-diff sql-moment-trunc)
+  sql-iso-week sql-part-name sql-moment-diff sql-moment-trunc
+  sql-moments-apart sql-bucket-origin-months sql-bucket-origin
+  sql-bucket-start sql-bucket-start-months)

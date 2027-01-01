@@ -41,7 +41,11 @@
   sql-date-read sql-clock-read sql-timestamp-read sql-interval-read
   sql-interval-of sql-interval-add sql-interval-times sql-interval-negated
   sql-timestamp-plus sql-micros-interval sql-interval-micros sql-day-names
-  sql-month-names sql-day-of-year sql-iso-week sql-part-name sql-moment-diff sql-moment-trunc)
+  sql-month-names sql-day-of-year sql-iso-week sql-part-name sql-moment-diff sql-moment-trunc
+  sql-moments-apart sql-bucket-origin-months sql-bucket-origin
+  sql-bucket-start sql-bucket-start-months)
+(import sql/format
+  sql-format-items sql-format-zoned? sql-format-write sql-format-read)
 (import sql/zone
   sql-zone-find sql-zone-offset sql-zone-utc sql-zone-name sql-zone-session)
 (import sql/number
@@ -1412,47 +1416,146 @@
           (if (null? count) (%sql-interval-range name (%sql-double-shown x))
             (list 0 0 count)))))))
 
-(def %sql-two (fn (_ n) (Str8 pad-left 2 #\0 (Str8 str n))))
-
-; What a letter after % stands for in a format, for the moment MICROS;
-; nil for a letter that stands for nothing here
-(def %sql-directive
-  (fn (_ letter micros)
-    (let ((civil (sql-civil (sql-floor-div micros sql-micros-day)))
-          (clock (sql-floor-mod micros sql-micros-day)))
-      (match
-        ((= letter 89) (Str8 str (first civil)))                                   ; Y
-        ((= letter 121) (%sql-two (Num remainder (first civil) 100)))              ; y
-        ((= letter 109) (%sql-two (List second civil)))                            ; m
-        ((= letter 100) (%sql-two (List third civil)))                             ; d
-        ((= letter 72) (%sql-two (Num quotient clock sql-micros-hour)))            ; H
-        ((= letter 77) (%sql-two (Num remainder (Num quotient clock sql-micros-minute) 60)))  ; M
-        ((= letter 83) (%sql-two (Num remainder (Num quotient clock sql-micros-second) 60)))  ; S
-        ((= letter 66) (List ref (- (List second civil) 1) sql-month-names))       ; B
-        ((= letter 98) (Str8 sub 0 3 (List ref (- (List second civil) 1) sql-month-names)))   ; b
-        ((= letter 65) (List ref (List ref 3 civil) sql-day-names))                ; A
-        ((= letter 97) (Str8 sub 0 3 (List ref (List ref 3 civil) sql-day-names))) ; a
-        ((= letter 106)                                                            ; j
-          (Str8 pad-left 3 #\0 (Str8 str (sql-day-of-year (sql-floor-div micros sql-micros-day)))))
-        ((= letter 37) "%")
-        (#t ())))))
-
-; FORMAT from I with each % and its letter replaced for the moment MICROS
+; The moment V written by FORMAT, its zone the session's when it has one
 (def %sql-strftime
-  (fn (self format i micros)
-    (let ((at (Str8 index-of "%" (Str8 sub i (Str8 length format) format))))
-      (if (or (null? at) (>= (+ i at 1) (Str8 length format)))
-        (Str8 sub i (Str8 length format) format)
-        (let ((text (%sql-directive (%sql-byte format (+ i at 1)) micros)))
-          (when (null? text)
-            (error (Str8 append "Invalid Input Error: Failed to parse format specifier "
-                                format ": Unrecognized format for strftime/strptime: %"
-                                (Str8 sub (+ i at 1) 1 format))))
-          (Str8 append (Str8 sub i at format) text
-                       (self format (+ i at 2) micros)))))))
+  (fn (_ format v)
+    (let ((zoned (%sql-zoned? (first v))))
+      (sql-format-write (sql-format-items format) (%sql-moment v)
+        (if zoned (%sql-offset-text (%sql-zone-ahead v)) "+00")
+        (if zoned (sql-zone-name (sql-zone-session)) "")))))
 
-; The functions of one row's values.  A function is a static method named
-; in lower case, taking its arguments' values and its node.
+; The formats the second argument of NAME is, a text or a list of them,
+; those that are not NULL; nil when it is NULL itself
+(def %sql-formats
+  (fn (_ name args)
+    (let ((v (List second args)))
+      (let ((t (if (%sql-list? (first v)) (List second (first v)) (first v))))
+        (unless (or (eq? t (lit varchar)) (%sql-null-type? t)
+                    (and (%sql-list? (first v)) (not (%sql-null? v)) (null? (first (rest v)))))
+          (%sql-no-match name args)))
+      (match
+        ((%sql-null? v) ())
+        ((not (%sql-list? (first v))) (list (rest v)))
+        ((null? (first (rest v)))
+          (error "Invalid Input Error: strptime format list must not be empty"))
+        (#t (List reject null? (first (rest v))))))))
+
+; What the first of READINGS, each a format's items, that reads TEXT makes
+; of it, or nil
+(def %sql-first-read
+  (fn (self text readings)
+    (if (null? readings) ()
+      (let ((read (sql-format-read text (first readings))))
+        (if (null? read) (self text (rest readings)) read)))))
+
+; The moment that READ, a clock's time and its zone, is; a ZONED one is on
+; the session's clock when it has none of its own
+(def %sql-moment-read
+  (fn (_ read zoned)
+    (if zoned (%sql-zoned-at (first read) (rest read) "Not implemented") (first read))))
+
+; The text of ARGS read by a format, or by the first of a list of them that
+; reads it: a timestamp, with a zone when a format has one.  Text no format
+; reads is an error, or NULL when LENIENT.
+(def %sql-strptime
+  (fn (_ name args lenient)
+    (%sql-arity name args (list 2))
+    (unless (or (eq? (first (first args)) (lit varchar)) (%sql-null-type? (first (first args))))
+      (%sql-no-match name args))
+    (let ((formats (%sql-formats name args)) (text (rest (first args))))
+      (let ((readings (List map sql-format-items formats)))
+        (let ((zoned (List any? sql-format-zoned? readings)))
+          (let ((moment (fn (_)
+                          (let ((read (%sql-first-read text readings)))
+                            (if (null? read)
+                              (error (Str8 append "Invalid Input Error: Could not parse string \"" text
+                                       "\" according to format specifier \""
+                                       (if (null? formats) "NULL" (first formats)) "\""))
+                              (%sql-moment-read read zoned))))))
+            (pair (if zoned (lit timestamptz) (lit timestamp))
+              (match
+                ((%sql-any-null? args) ())
+                (lenient (guard (_ ()) (moment)))
+                (#t (moment))))))))))
+
+; --- buckets of time ---------------------------------------------------------
+
+; WIDTH, an interval, is of months alone or has none, and is above nothing
+(def %sql-bucket-width
+  (fn (_ width)
+    (let ((months (first width)) (shorter (sql-interval-micros (pair 0 (rest width)))))
+      (when (and (not (= months 0))
+                 (not (and (= (List second width) 0) (= (List third width) 0))))
+        (error "Not implemented Error: Month intervals cannot have day or time component"))
+      (when (<= (+ months shorter) 0)
+        (error "Not implemented Error: Period must be greater than 0")))))
+
+; The start of the bucket of WIDTH that the moment MICROS is in, one of
+; them beginning at ORIGIN, or where they begin by themselves when it is nil
+(def %sql-bucket-of
+  (fn (_ width micros origin)
+    (if (> (first width) 0)
+      (sql-bucket-start-months micros (first width)
+        (if (null? origin) sql-bucket-origin-months origin))
+      (sql-bucket-start micros (sql-interval-micros width)
+        (if (null? origin) sql-bucket-origin origin)))))
+
+; The same on the clock of ZONE.  Days and months are the clock's own; a
+; shorter width is time gone by since the clock's origin.
+(def %sql-bucket-in-zone
+  (fn (_ width micros zone)
+    (if (and (= (first width) 0) (not (= (List third width) 0)))
+      (%sql-bucket-of width micros (%sql-zone-global sql-bucket-origin zone))
+      (%sql-zone-global (%sql-bucket-of width (%sql-zone-local micros zone) ()) zone))))
+
+; The same of a time of day, round the clock, one beginning at ORIGIN
+(def %sql-bucket-of-time
+  (fn (_ width micros origin)
+    (if (> (first width) 0) 0
+      (sql-floor-mod (sql-bucket-start micros (sql-interval-micros width) origin)
+                     sql-micros-day))))
+
+; The type time_bucket answers of a value of the type T and a third
+; argument of the type BY, nil when there is none; nil when they do not go
+; together
+(def %sql-bucket-type
+  (fn (_ t by)
+    (let ((free (or (null? by) (eq? by (lit interval)) (%sql-null-type? by))))
+      (match
+        ((%sql-null-type? t) (lit timestamp))
+        ((eq? t (lit time)) (if (or free (eq? by (lit time))) t ()))
+        ((not (%sql-moment-type? t)) ())
+        (free t)
+        ((eq? by (lit varchar)) (if (%sql-zoned? t) t ()))
+        ((not (%sql-moment-type? by)) ())
+        ((or (%sql-zoned? t) (%sql-zoned? by)) (lit timestamptz))
+        ((eq? t by) t)
+        (#t (lit timestamp))))))
+
+; The start of the bucket of WIDTH that V, a value of the type T, is in, as
+; microseconds: BY, when it is not nil, moves the buckets by an interval,
+; names a moment one begins at, or names a zone
+(def %sql-bucket
+  (fn (_ t width v by)
+    (let ((as (if (%sql-zoned? t) t (lit timestamp))))
+      (match
+        ((eq? t (lit time))
+          (%sql-bucket-of-time width (rest v)
+            (match
+              ((null? by) sql-bucket-origin)
+              ((eq? (first by) (lit interval))
+                (+ sql-bucket-origin (sql-interval-micros (rest by))))
+              (#t (rest by)))))
+        ((null? by) (%sql-bucket-of width (sql-cast v as) ()))
+        ((eq? (first by) (lit interval))
+          (sql-timestamp-plus
+            (%sql-bucket-of width
+              (sql-timestamp-plus (sql-cast v as) (sql-interval-negated (rest by))) ())
+            (rest by)))
+        ((eq? (first by) (lit varchar))
+          (%sql-bucket-in-zone width (rest v) (%sql-zone-named (rest by) "Not implemented")))
+        (#t (%sql-bucket-of width (sql-cast v as) (sql-cast by as)))))))
+
 ; The zone NAME names, or the error of KIND that there is none
 (def %sql-zone-named
   (fn (_ name kind)
@@ -1903,6 +2006,8 @@
   (list "sum" "min" "max" "avg" "count" "first" "last" "any_value" "product"
         "string_agg" "bool_and" "bool_or"))
 
+; The functions of one row's values.  A function is a static method named
+; in lower case, taking its arguments' values and its node.
 (def-class SqlFunction ()
   (static
     ; Its arguments as a list, in the type they all go into.  A string
@@ -2554,13 +2659,45 @@
           ((null? (rest args)) (sql-cast (first args) (lit integer)))
           (#t (%sql-day-made (rest (first args)) (rest (List second args))
                              (rest (List third args)))))))
+    ; The format may come first as well
     (method strftime (self args node)
       (%sql-arity "strftime" args (list 2))
-      (%sql-moments "strftime" args (list (first args)))
-      (%sql-texts "strftime" (rest args))
-      (pair (lit varchar)
+      (if (and (eq? (first (first args)) (lit varchar)) (%sql-moment-type? (first (List second args))))
+        (SqlFunction strftime (List reverse args) node)
+        (do (%sql-moments "strftime" args (list (first args)))
+            (%sql-texts "strftime" (rest args))
+            (pair (lit varchar)
+              (if (%sql-any-null? args) ()
+                (%sql-strftime (rest (List second args)) (first args)))))))
+    (method strptime (self args node) (%sql-strptime "strptime" args #f))
+    (method try_strptime (self args node) (%sql-strptime "try_strptime" args #t))
+    ; The time between two moments on the calendar, or from one to the start
+    ; of today
+    (method age (self args node)
+      (%sql-arity "age" args (list 1 2))
+      (%sql-moments "age" args args)
+      (pair (lit interval)
         (if (%sql-any-null? args) ()
-          (%sql-strftime (rest (List second args)) 0 (%sql-moment (first args))))))
+          (if (null? (rest args))
+            (sql-moments-apart (%sql-moment (SqlFunction current_date () node))
+                               (%sql-moment (first args)))
+            (sql-moments-apart (%sql-moment (first args)) (%sql-moment (List second args)))))))
+    ; The start of the bucket of an interval's width that a value is in
+    (method time_bucket (self args node)
+      (%sql-arity "time_bucket" args (list 2 3))
+      (let ((width (first args)) (v (List second args))
+            (by (if (= (List length args) 3) (List third args) ())))
+        (let ((t (%sql-bucket-type (first v) (if (null? by) () (first by)))))
+          (when (or (null? t)
+                    (not (or (eq? (first width) (lit interval)) (eq? (first width) (lit varchar))
+                             (%sql-null-type? (first width)))))
+            (%sql-no-match "time_bucket" args))
+          (pair t
+            (if (%sql-any-null? args) ()
+              (let ((width (sql-cast width (lit interval))))
+                (%sql-bucket-width width)
+                (let ((start (%sql-bucket t width v by)))
+                  (if (eq? t (lit date)) (sql-floor-div start sql-micros-day) start))))))))
     ; The clock's time, a moment the session's zone shows
     (method now (self args node)
       (%sql-arity "now" args (list 0))
@@ -3902,6 +4039,16 @@
                    (Str8 sub (+ %sql-date-width 1) (Str8 length text) text))
       text)))
 
+; The moment a clock shows LOCAL: the session's clock when ZONE is nil, that
+; of an offset when it is a list of its seconds, else that of the zone it
+; names, or the error of KIND that there is none
+(def %sql-zoned-at
+  (fn (_ local zone kind)
+    (match
+      ((null? zone) (%sql-zone-global local (sql-zone-session)))
+      ((pair? zone) (- local (* (first zone) sql-micros-second)))
+      (#t (%sql-zone-global local (%sql-zone-named zone kind))))))
+
 ; The moment TEXT names: a timestamp on the session's clock, or on the
 ; clock of the offset or the zone written after it
 (def %sql-zoned-read
@@ -3909,12 +4056,8 @@
     (let ((parts (%sql-zoned-parts (%sql-spaced (Str8 trim text)))))
       (let ((local (%sql-read-or sql-timestamp-read (first parts) "timestamp"
                      (Str8 append "invalid timestamp field format: \"" text
-                                  "\", expected format is (YYYY-MM-DD HH:MM[:SS[.US]][±HH[:MM[:SS]]| ZONE])")))
-            (zone (rest parts)))
-        (match
-          ((null? zone) (%sql-zone-global local (sql-zone-session)))
-          ((pair? zone) (- local (* (first zone) sql-micros-second)))
-          (#t (%sql-zone-global local (%sql-zone-named zone "Conversion"))))))))
+                                  "\", expected format is (YYYY-MM-DD HH:MM[:SS[.US]][±HH[:MM[:SS]]| ZONE])"))))
+        (%sql-zoned-at local (rest parts) "Conversion")))))
 
 (def-class SqlCast ()
   (static
