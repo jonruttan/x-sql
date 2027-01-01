@@ -492,13 +492,73 @@
           "dates" (list))
     (list "dayofweek" "dayofweek(value)"
           "the day of the week, Sunday 0"
+          "dates" (list "weekday"))
+    (list "isodow" "isodow(value)"
+          "the day of the week, Monday 1 and Sunday 7"
+          "dates" (list))
+    (list "week" "week(value)"
+          "the week of the year: it begins on a Monday and is its Thursday's year's"
+          "dates" (list "weekofyear"))
+    (list "isoyear" "isoyear(value)"
+          "the year the value's week is of"
+          "dates" (list))
+    (list "yearweek" "yearweek(value)"
+          "the year and the week in one number, as 202401"
+          "dates" (list))
+    (list "decade" "decade(value)"
+          "the year over ten"
+          "dates" (list))
+    (list "century" "century(value)"
+          "the century, 2001 the first year of the 21st"
+          "dates" (list))
+    (list "millennium" "millennium(value)"
+          "the millennium, 2001 the first year of the 3rd"
+          "dates" (list))
+    (list "era" "era(value)"
+          "1 for a year from 1 on, 0 for one before"
+          "dates" (list))
+    (list "millisecond" "millisecond(value)"
+          "the seconds and what is past them, in milliseconds"
+          "dates" (list))
+    (list "microsecond" "microsecond(value)"
+          "the seconds and what is past them, in microseconds"
+          "dates" (list))
+    (list "nanosecond" "nanosecond(value)"
+          "the seconds and what is past them, in nanoseconds"
+          "dates" (list))
+    (list "julian" "julian(value)"
+          "the day of the Julian count, the time of day its fraction"
+          "dates" (list))
+    (list "timezone_hour" "timezone_hour(value)"
+          "the hours the value's clock is ahead of UTC"
+          "dates" (list))
+    (list "timezone_minute" "timezone_minute(value)"
+          "the minutes of that past the hours"
+          "dates" (list))
+    (list "epoch" "epoch(value)"
+          "the seconds since 1970, a double; of an interval, its seconds"
+          "dates" (list))
+    (list "epoch_ms" "epoch_ms(value)"
+          "the milliseconds since 1970; of an integer, the timestamp that many after it"
+          "dates" (list))
+    (list "epoch_us" "epoch_us(value)"
+          "the microseconds since 1970"
+          "dates" (list))
+    (list "epoch_ns" "epoch_ns(value)"
+          "the nanoseconds since 1970"
+          "dates" (list))
+    (list "to_timestamp" "to_timestamp(seconds)"
+          "the moment that many seconds after 1970, with a time zone"
           "dates" (list))
     (list "dayofyear" "dayofyear(value)"
           "the day of the year, from 1"
           "dates" (list))
+    (list "dayofmonth" "dayofmonth(value)"
+          "the day of the month, as day gives it"
+          "dates" (list))
     (list "date_part" "date_part('part', value)"
           "one part of a date, a time or an interval; EXTRACT(part FROM value) is the same"
-          "dates" (list))
+          "dates" (list "datepart"))
     (list "date_trunc" "date_trunc('unit', value)"
           "the value with everything smaller than the unit at its start"
           "dates" (list))
@@ -515,7 +575,58 @@
           "the last day of the value's month"
           "dates" (list))
     (list "make_date" "make_date(year, month, day)"
-          "the date of three numbers"
+          "the date of three numbers, or of its days since 1970"
+          "dates" (list))
+    (list "make_time" "make_time(hour, minute, seconds)"
+          "the time of three numbers"
+          "dates" (list))
+    (list "make_timestamp" "make_timestamp(year, month, day, hour, minute, seconds)"
+          "the timestamp of six numbers, or of its microseconds since 1970"
+          "dates" (list))
+    (list "make_timestamp_ms" "make_timestamp_ms(milliseconds)"
+          "the timestamp that many milliseconds after 1970"
+          "dates" (list))
+    (list "make_timestamptz" "make_timestamptz(year, month, day, hour, minute, seconds[, zone])"
+          "the same with a time zone, the session's or the one named"
+          "dates" (list))
+    (list "to_millennia" "to_millennia(count)"
+          "an interval of that many millennia"
+          "dates" (list))
+    (list "to_centuries" "to_centuries(count)"
+          "an interval of that many centuries"
+          "dates" (list))
+    (list "to_decades" "to_decades(count)"
+          "an interval of that many decades"
+          "dates" (list))
+    (list "to_years" "to_years(count)"
+          "an interval of that many years"
+          "dates" (list))
+    (list "to_quarters" "to_quarters(count)"
+          "an interval of that many quarters"
+          "dates" (list))
+    (list "to_months" "to_months(count)"
+          "an interval of that many months"
+          "dates" (list))
+    (list "to_weeks" "to_weeks(count)"
+          "an interval of that many weeks"
+          "dates" (list))
+    (list "to_days" "to_days(count)"
+          "an interval of that many days"
+          "dates" (list))
+    (list "to_hours" "to_hours(count)"
+          "an interval of that many hours"
+          "dates" (list))
+    (list "to_minutes" "to_minutes(count)"
+          "an interval of that many minutes"
+          "dates" (list))
+    (list "to_seconds" "to_seconds(count)"
+          "an interval of that many seconds"
+          "dates" (list))
+    (list "to_milliseconds" "to_milliseconds(count)"
+          "an interval of that many milliseconds"
+          "dates" (list))
+    (list "to_microseconds" "to_microseconds(count)"
+          "an interval of that many microseconds"
           "dates" (list))
     (list "strftime" "strftime(value, format)"
           "the value written as the format says: %Y %y %m %d %H %M %S %B %b %A %a %j"

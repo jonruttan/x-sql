@@ -145,7 +145,7 @@ become.  `SqlLine` is the harness's stand-in for the editor's buffer.
 ```
 ---
 ```output
-("dec" "decimal")
+("dec" "decade" "decimal")
 ("cou" "count")
 ```
 
