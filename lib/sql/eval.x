@@ -2984,6 +2984,12 @@
     (match
       ((eq? (first stmt) (lit with))
         (Str8 append "WITH ... " (%sql-select-text (List third stmt))))
+      ((eq? (first stmt) (lit values))
+        (Str8 append "SELECT * FROM (VALUES "
+          (Str8 join ", "
+            (List map (fn (_ row) (Str8 append "(" (Str8 join ", " (List map sql-expr-name row)) ")"))
+                      (List second stmt)))
+          ") AS valueslist"))
       ((eq? (first stmt) (lit set))
         (Str8 append "(" (%sql-select-text (List ref 3 stmt)) ") "
                      (Str8 upcase (Str8 str (List second stmt)))

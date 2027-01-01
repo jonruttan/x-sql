@@ -1121,7 +1121,8 @@
 
 ; TS starts a select statement
 (def %sql-query?
-  (fn (_ ts) (or (%sql-kw? ts "SELECT") (%sql-kw? ts "FROM") (%sql-kw? ts "WITH"))))
+  (fn (_ ts) (or (%sql-kw? ts "SELECT") (%sql-kw? ts "FROM") (%sql-kw? ts "WITH")
+                 (%sql-word? ts "VALUES"))))
 
 ; A select statement and the parenthesis that closes it, TS after the one
 ; that opened it
@@ -1131,8 +1132,8 @@
       (if (%sql-op? (rest q) ")") (pair (first q) (rest (rest q)))
         (%sql-near (rest q))))))
 
-; What a FROM names: a table, or a select statement in parentheses, as
-; (TABLE . tokens-left)
+; What a FROM names: a table, a select statement in parentheses, or rows
+; after VALUES, as (TABLE . tokens-left)
 (def %sql-table
   (fn (_ ts)
     (match
@@ -1143,6 +1144,7 @@
       ((%sql-sqlite-call? ts)
         (pair (list (lit sqlite) (List second (List third ts)) (List second (List ref 4 ts)))
               (List drop 6 ts)))
+      ((%sql-word? ts "VALUES") (%sql-values (rest ts)))
       ((and (%sql-word? ts "UNNEST") (%sql-op? (rest ts) "("))
         (%sql-unnest-call (%sql-call "unnest" (rest (rest ts)))))
       ((and (%sql-name? ts) (%sql-op? (rest ts) ".") (%sql-name? (List drop 2 ts)))
@@ -1527,11 +1529,30 @@
           (pair (list (lit detach) (%sql-name named) (not (null? guarded)))
                 (rest named)))))))
 
-; One select statement in either order, or a WITH before one
+; Rows after VALUES, TS after it: each its expressions in parentheses, as
+; ((values ROWS) . tokens-left).  Every row has as many as the first, as
+; DuckDB holds them.
+(def %sql-values
+  (fn (_ ts)
+    (let ((rows (%sql-list (fn (_ ts) (%sql-parenthesized %sql-expr ts)) ts)))
+      (let ((n (List length (first (first rows)))))
+        (List for-each
+          (fn (_ row)
+            (let ((m (List length row)))
+              (unless (= m n)
+                (error (Str8 str "Parser Error: VALUES lists must all be the same length, expected "
+                                 n (if (= n 1) " entry" " entries") " but found a list with "
+                                 m (if (= m 1) " entry" " entries"))))))
+          (first rows))
+        (pair (list (lit values) (first rows)) (rest rows))))))
+
+; One select statement in either order, a WITH before one, or rows after
+; VALUES
 (def %sql-simple-query
   (fn (_ ts)
     (match
       ((%sql-kw? ts "SELECT") (%sql-select (rest ts)))
+      ((%sql-word? ts "VALUES") (%sql-values (rest ts)))
       ((%sql-kw? ts "FROM") (%sql-from-first (rest ts)))
       ((%sql-kw? ts "WITH") (%sql-with (rest ts)))
       ((and (%sql-op? ts "(") (or (%sql-query? (rest ts)) (%sql-op? (rest ts) "(")))
