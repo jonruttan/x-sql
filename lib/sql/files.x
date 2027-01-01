@@ -21,7 +21,7 @@
 ;
 ; A format is a static method named for it, of SqlFormat to read and of
 ; SqlWriter to write.  A Parquet file is not text and is sql/parquet's to
-; read.
+; read and to write.
 
 (module sql/files)
 (import x/type/list)
@@ -38,7 +38,7 @@
 (import sql/lex sql-lex)
 (import sql/eval sql-cast sql-value-text sql-null? sql-numeric-type?)
 (import sql/parse sql-type-read)
-(import sql/parquet sql-parquet-read)
+(import sql/parquet sql-parquet-read sql-parquet-write)
 
 ; --- what a text is ----------------------------------------------------------
 
@@ -817,11 +817,15 @@
           (List third result))))))
 
 ; RESULT written to the file at PATH as FORMAT, a name or nil, with
-; OPTIONS, each (NAME . VALUE)
+; OPTIONS, each (NAME . VALUE); HEADER is #t, #f or unsaid, which is #t
 (def sql-file-write
   (fn (_ result path format header options)
-    (File write-all path
-      ((%sql-format SqlWriter (sql-file-format path format)) SqlWriter result header options))
+    (let ((format (sql-file-format path format)))
+      (if (eq? format (lit parquet)) (sql-parquet-write result path header options)
+        (do (when (List any? (fn (_ o) (str=? (first o) "compression")) options)
+              (error "Not implemented Error: the COPY option COMPRESSION of a file that is not Parquet"))
+            (File write-all path
+              ((%sql-format SqlWriter format) SqlWriter result header options)))))
     ()))
 
 (provide sql/files sql-file-read sql-file-write sql-file-stem sql-file-format)

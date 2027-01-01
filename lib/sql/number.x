@@ -450,28 +450,49 @@
          (self (- left 1) (Num quotient n 256) (pair (Num remainder n 256) acc))))
      k n ())))
 
-; The eight bytes of the finite double X, the first the highest: its sign,
-; its exponent field and its fraction, a number too small for the
-; exponent's least written with none
-(def sql-double-to-bytes
-  (fn (_ x)
-    (let ((sign (if (< x %sql-zero) %sql-2^63 0))
-          (a (if (< x %sql-zero) (- %sql-zero x) x)))
+; The K bytes of the float X, the first the highest, for a fraction of
+; FRACTION-BITS, ONE their 2^FRACTION-BITS, and an exponent of BIAS: its
+; sign, its exponent field and its fraction, a number too small for the
+; exponent's least written with none, rounded to the bits it has there, as
+; a REAL so small is held with more.  An infinity has every bit of the
+; field set and no fraction, and no number the fraction's highest bit too.
+(def %sql-float-to-bytes
+  (fn (_ x fraction-bits one bias k)
+    (let ((sign (if (< x %sql-zero) (* one 2 (+ bias 1)) 0))
+          (a (if (< x %sql-zero) (- %sql-zero x) x))
+          (top (* one (+ (* 2 bias) 1))))
       (%sql-uint-bytes
         (+ sign
-           (if (= a %sql-zero) 0
-             (let ((split (%sql-split a)))
-               (let ((m (first split)) (q (rest split)))
-                 (let ((width (%sql-bits m 0)))
-                   (let ((e (+ q (- width 1))))
-                     (if (>= e -1022)
-                       (+ (* (+ e 1023) %sql-2^52)
-                          (- (* m (%sql-pow2 (- 53 width))) %sql-2^52))
-                       (* m (%sql-pow2 (+ q 1074))))))))))
-        8))))
+           (match
+             ((Float nan? x) (+ top (Num quotient one 2)))
+             ((Float inf? x) top)
+             ((= a %sql-zero) 0)
+             (#t
+               (let ((split (%sql-split a)))
+                 (let ((m (first split)) (q (rest split)))
+                   (let ((width (%sql-bits m 0)))
+                     (let ((e (+ q (- width 1))))
+                       (if (> e (- 0 bias))
+                         (+ (* (+ e bias) one)
+                            (- (* m (%sql-pow2 (- (+ fraction-bits 1) width))) one))
+                         (let ((shift (+ q (- (+ bias fraction-bits) 1))))
+                           (if (>= shift 0) (* m (%sql-pow2 shift))
+                             (let ((unit (%sql-pow2 (- 0 shift))))
+                               (Num quotient (+ (* 2 m) unit) (* 2 unit)))))))))))))
+        k))))
+
+; The eight bytes of the double X, the first the highest
+(def sql-double-to-bytes
+  (fn (_ x) (%sql-float-to-bytes x 52 %sql-2^52 1023 8)))
+
+; The four bytes of the REAL X, held as the double equal to it, the first
+; the highest
+(def sql-single-to-bytes
+  (fn (_ x) (%sql-float-to-bytes x 23 %sql-2^23 127 4)))
 
 (provide sql/number
   sql-pow10 sql-double-digits sql-double-text sql-double-of sql-real-text
   sql-real-of sql-double-bytes sql-single-bytes sql-double-to-bytes
+  sql-single-to-bytes
   sql-double-scaled sql-double-integer sql-double-finite?
   sql-decimal-read sql-rescale sql-decimal-text)
