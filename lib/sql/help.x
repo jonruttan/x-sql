@@ -611,7 +611,7 @@
           "the elements as text with the separator between"
           "lists" (list))
     (list "range" "range([from,] to [, step])"
-          "the whole numbers from one to before another, a list"
+          "the whole numbers from one to before another, or the moments an interval apart: a list, or a table in a FROM"
           "lists" (list))
     (list "generate_series" "generate_series([from,] to [, step])"
           "the same with the last number in it"

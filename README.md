@@ -80,7 +80,9 @@ What is built:
   comprehension. `unnest(list)` in the list of a `SELECT` is a row for each element, two
   of them side by side; of a struct, a column for each field. In a
   `FROM` it is a table, read for each row of the table before it: `FROM
-  t, unnest(t.tags) AS u(tag)`. In a `SELECT`'s list `unnest(x,
+  t, unnest(t.tags) AS u(tag)`. `range` and `generate_series`, of whole
+  numbers or of dates and timestamps an interval apart, are tables there
+  too, `FROM range(10)`. In a `SELECT`'s list `unnest(x,
   recursive := true)` unnests every level, lists inside lists and
   structs inside structs, `max_depth := n` so many, and
   `keep_parent_names := true` names a field `b.c`.
@@ -180,7 +182,7 @@ What is built:
   last added until none is. Nothing stops a recursion that never ends
   but the memory it is given.
 - **Groups.** `count`, `sum`, `avg`, `min` and `max`, with `DISTINCT` inside a
-  call; `GROUP BY` an expression, an alias, a place in the list, or
+  call and `FILTER (WHERE ...)` after it, `OVER` a window too; `GROUP BY` an expression, an alias, a place in the list, or
   `ALL`; `HAVING`.
 - **Windows.** `row_number`, `rank`, `dense_rank`, `percent_rank`,
   `cume_dist`, `ntile`, `lag`, `lead`, `first_value`, `last_value`,

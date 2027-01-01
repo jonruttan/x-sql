@@ -1400,24 +1400,75 @@
 ; The whole numbers from FROM by STEP that are before TO, or up to it
 ; when INCLUSIVE
 (def %sql-range
-  (fn (self from to step inclusive)
-    (if (or (= step 0)
-            (if (> step 0) (if inclusive (> from to) (>= from to))
-              (if inclusive (< from to) (<= from to))))
-      ()
-      (pair from (self (+ from step) to step inclusive)))))
+  (fn (_ from to step inclusive)
+    (if (= step 0) ()
+      (%sql-range-by from to (> step 0) inclusive (fn (_ at) (+ at step))))))
 
+; The places from FROM, each NEXT of the one before it, that are before
+; TO, or up to it when INCLUSIVE; UP is whether they grow
+(def %sql-range-by
+  (fn (_ from to up inclusive next)
+    ((fn (self at acc)
+       (if (if up (if inclusive (> at to) (>= at to)) (if inclusive (< at to) (<= at to)))
+         (List reverse acc)
+         (self (next at) (pair at acc))))
+     from ())))
+
+; The moments of the type T from FROM by the interval STEP that are before
+; TO, or up to it when INCLUSIVE.  STEP's parts are all of one sign.
+(def %sql-range-moments
+  (fn (_ t from to step inclusive)
+    (when (and (List any? (fn (_ part) (> part 0)) step) (List any? (fn (_ part) (< part 0)) step))
+      (error "Invalid Input Error: Interval with mix of negative/positive entries not supported"))
+    (if (List all? (fn (_ part) (= part 0)) step) ()
+      (%sql-range-by from to (List any? (fn (_ part) (> part 0)) step) inclusive
+        (fn (_ at)
+          (rest (%sql-temporal-arith "+" (pair t at) (pair (lit interval) step))))))))
+
+; What range and generate_series of ARGS are: whole numbers, or moments an
+; interval apart
 (def %sql-ranged
   (fn (_ name args inclusive)
     (%sql-arity name args (list 1 2 3))
-    (let ((ns (List map %sql-place args)))
-      (pair (list (lit list) (lit bigint))
-        (if (List any? (fn (_ n) (null? n)) ns) ()
-          (list (match
-                  ((null? (rest ns)) (%sql-range 0 (first ns) 1 inclusive))
-                  ((null? (rest (rest ns)))
-                    (%sql-range (first ns) (List second ns) 1 inclusive))
-                  (#t (%sql-range (first ns) (List second ns) (List third ns) inclusive)))))))))
+    (let ((types (List map first args)))
+      (if (List any? (fn (_ t) (or (%sql-moment-type? t) (eq? t (lit interval)))) types)
+        (let ((ends (List take 2 args)) (step (List last args)))
+          (unless (and (= (List length args) 3)
+                       (List all? (fn (_ a) (or (%sql-moment-type? (first a)) (%sql-null-type? (first a))))
+                                  ends)
+                       (or (eq? (first step) (lit interval)) (%sql-null-type? (first step))))
+            (%sql-no-match name args))
+          (let ((t (if (List any? (fn (_ a) (%sql-zoned? (first a))) ends)
+                     (lit timestamptz) (lit timestamp))))
+            (pair (list (lit list) t)
+              (if (%sql-any-null? args) ()
+                (list (%sql-range-moments t (sql-cast (first ends) t) (sql-cast (List second ends) t)
+                                          (rest step) inclusive))))))
+        (do (unless (List all? (fn (_ t) (or (%sql-int? t) (eq? t (lit varchar)) (%sql-null-type? t)))
+                               types)
+              (%sql-no-match name args))
+            (let ((ns (List map %sql-place args)))
+              (pair (list (lit list) (lit bigint))
+                (if (List any? (fn (_ n) (null? n)) ns) ()
+                  (list (match
+                          ((null? (rest ns)) (%sql-range 0 (first ns) 1 inclusive))
+                          ((null? (rest (rest ns)))
+                            (%sql-range (first ns) (List second ns) 1 inclusive))
+                          (#t (%sql-range (first ns) (List second ns) (List third ns) inclusive))))))))))))
+
+; The values the table NAME of ARGS, range or generate_series, has, as
+; (TYPE . VALUES), none when an argument is NULL.  A step of nothing, which
+; gives the function an empty list, is no table.
+(def sql-range-values
+  (fn (_ name args)
+    (let ((v (%sql-ranged name args (str=? name "generate_series"))))
+      (when (and (= (List length args) 3) (not (%sql-any-null? args)))
+        (let ((step (List third args)))
+          (when (if (eq? (first step) (lit interval))
+                  (List all? (fn (_ part) (= part 0)) (rest step))
+                  (= (%sql-place step) 0))
+            (error "Binder Error: interval cannot be 0!"))))
+      (pair (List second (first v)) (if (%sql-null? v) () (first (rest v)))))))
 
 ; The sum of a list's elements, the NULLs left out, as sum adds a column
 (def %sql-list-sum
@@ -2296,6 +2347,16 @@
   (fn (_ qualifier name type)
     (list qualifier name type (sql-lower qualifier) (sql-lower name) #f)))
 
+; COLUMN answering to the name OTHER too, when no column has that name: an
+; unnest's or a range's, named by its alias, is still found by the
+; function's name
+(def sql-column-also
+  (fn (_ column other) (List append column (list (sql-lower other)))))
+
+(def %sql-column-other
+  (fn (_ column)
+    (let ((after (List drop 6 column))) (if (null? after) () (first after)))))
+
 ; A column is hidden when a USING joined on it and the other side's column
 ; of that name stands for both: a name with no qualifier does not find it,
 ; and a star leaves it out.  Its qualified name still finds it.
@@ -2304,8 +2365,10 @@
 
 (def sql-column-hide
   (fn (_ column)
-    (list (first column) (List second column) (List third column)
-          (%sql-fourth column) (%sql-fifth column) #t)))
+    (List append
+      (list (first column) (List second column) (List third column)
+            (%sql-fourth column) (%sql-fifth column) #t)
+      (List drop 6 column))))
 
 ; A col node for a name, QUALIFIER nil or a table's name
 (def sql-column-node
@@ -2324,11 +2387,26 @@
         (pair i (self name qualifier (rest columns) (+ i 1)))
         (self name qualifier (rest columns) (+ i 1))))))
 
+; The same of the columns that answer to the name though it is not theirs
+(def %sql-column-other-places
+  (fn (_ name qualifier columns)
+    (List filter
+      (fn (_ i)
+        (let ((column (List ref i columns)))
+          (let ((other (%sql-column-other column)))
+            (and (not (null? other)) (str=? other name)
+                 (or (null? qualifier) (str=? (%sql-fourth column) qualifier))))))
+      (List range 0 (List length columns)))))
+
 ; The place in COLUMNS of the one column a col NODE names.  None, a table
 ; that is not there, and more than one are errors.
 (def sql-column-index
   (fn (_ node columns)
-    (let ((places (%sql-column-places (%sql-fourth node) (%sql-fifth node) columns 0)))
+    (let ((places
+            (let ((own (%sql-column-places (%sql-fourth node) (%sql-fifth node) columns 0)))
+              (if (null? own)
+                (%sql-column-other-places (%sql-fourth node) (%sql-fifth node) columns)
+                own))))
       (match
         ((and (not (null? places)) (null? (rest places))) (first places))
         ((and (null? places) (not (null? (%sql-fifth node)))
@@ -2368,7 +2446,8 @@
       ((not (pair? node)) #f)
       ((sql-aggregate-call? node) #t)
       ((eq? (first node) (lit over))
-        (or (self (List third (List second node))) (self (rest (rest node)))))
+        (or (self (List third (List second node))) (self (List drop 4 (List second node)))
+            (self (rest (rest node)))))
       ((or (eq? (first node) (lit subquery)) (eq? (first node) (lit exists))) #f)
       ((eq? (first node) (lit in-query)) (self (List second node)))
       (#t (List any? self node)))))
@@ -2557,6 +2636,29 @@
       (%sql-one-argument node)
       (%sql-extreme node scope (fn (_ c) (> c 0))))))
 
+; The test of the FILTER the call NODE has, or nil
+(def sql-call-filter
+  (fn (_ node)
+    (let ((form (List drop 4 node)))
+      (if (or (null? form) (not (pair? (first form)))
+              (not (eq? (first (first form)) (lit filter))))
+        ()
+        (List second (first form))))))
+
+; What the aggregate FUNCTION of NODE is for the group of SCOPE: of its
+; rows that NODE's FILTER is true of, when it has one
+(def %sql-aggregated
+  (fn (_ function node scope)
+    (let ((test (sql-call-filter node)))
+      (function SqlAggregate node
+        (if (null? test) scope
+          (pair (first scope)
+            (pair (List second scope)
+              (pair (list (sql-swept-filter
+                            (fn (_ member) (eq? (%sql-truth (sql-eval test member)) #t))
+                            (first (List third scope))))
+                    (rest (rest (rest scope)))))))))))
+
 ; An aggregate CALL answered for the group of SCOPE, as a window's frame
 ; is one.  A scalar function is refused, and a name nothing has.
 (def sql-window-aggregate
@@ -2564,7 +2666,7 @@
     (let ((name (Str8 ->sym (sql-lower (List second call)))))
       (let ((aggregate (class-static-ref SqlAggregate name)))
         (match
-          ((not (null? aggregate)) (aggregate SqlAggregate call scope))
+          ((not (null? aggregate)) (%sql-aggregated aggregate call scope))
           ((null? (class-static-ref SqlFunction name))
             (error (Str8 str "Catalog Error: Aggregate Function with name "
                              (List second call) " does not exist!")))
@@ -2834,6 +2936,9 @@
             (let ((function (class-static-ref SqlFunction name)))
               (when (%sql-among? name %sql-window-symbols)
                 (error "Binder Error: Window functions are not supported here"))
+              (unless (or (null? function) (null? (sql-call-filter node)))
+                (error (Str8 append "Invalid Input Error: Function \"" (sql-lower (List second node))
+                                    "\" is a Scalar Function. \"DISTINCT\", \"FILTER\", and \"ORDER BY\" are only applicable to window and aggregate functions.")))
               (when (or (null? function) (List ref 3 node)
                         (List any? (fn (_ a) (eq? (first a) (lit star))) (List third node)))
                 (error (Str8 str "Catalog Error: Scalar Function with name "
@@ -2847,7 +2952,9 @@
             (error "Binder Error: aggregate function calls cannot contain window function calls"))
           ((or (null? scope) (null? (List third scope)))
             (error "Binder Error: an aggregate has no group of rows here"))
-          (#t (aggregate SqlAggregate node scope))))))
+          ((sql-aggregated? (sql-call-filter node))
+            (error "Binder Error: aggregate functions are not allowed in FILTER"))
+          (#t (%sql-aggregated aggregate node scope))))))
     (method case (self node scope)
       (let ((whens (List second node)) (otherwise (List third node)))
         (let ((t (sql-common-type
@@ -2958,15 +3065,16 @@
       (if (null? own) (sql-lower name) (rest own)))))
 
 ; A table of a FROM spelled out: its name, a select statement in
-; parentheses, or an unnest; the column names an alias gave it are not
-; spelled
+; parentheses, or an unnest or a range; the column names an alias gave it
+; are not spelled
 (def %sql-table-text
   (fn (self table)
     (match
       ((not (pair? table)) table)
       ((eq? (first table) (lit renamed)) (self (List second table)))
       ((eq? (first table) (lit unnest))
-        (Str8 append "unnest(" (Str8 join ", " (List map sql-expr-name (List second table))) ")"))
+        (Str8 append (if (null? (rest (rest table))) "unnest" (%sql-call-name (List third table)))
+                     "(" (Str8 join ", " (List map sql-expr-name (List second table))) ")"))
       (#t (Str8 append "(" (%sql-select-text table) ")")))))
 
 ; The column names an alias gave TABLE, in parentheses; nothing when it
@@ -3086,6 +3194,9 @@
 ; starting with its name.
 (def-class SqlForm ()
   (static
+    (method filter (self node)
+      (Str8 append (sql-expr-name (List take 4 node))
+                   " FILTER (WHERE " (sql-expr-name (sql-call-filter node)) ")"))
     (method subscript (self node)
       (let ((args (List third node)))
         (Str8 append (sql-expr-name (first args)) "[" (sql-expr-name (List second args)) "]")))
@@ -3126,7 +3237,10 @@
     ; A count of rows is count() before an OVER, count_star() elsewhere
     (method over (self node)
       (let ((call (sql-expr-name (List second node))))
-        (Str8 append (if (str=? call "count_star()") "count()" call)
+        (Str8 append (if (Str8 starts? "count_star()" call)
+                       (Str8 append "count()"
+                         (Str8 sub 12 (- (Str8 length call) 12) call))
+                       call)
                      " OVER (" (Str8 join " " (%sql-window-texts node)) ")")))
     (method unnest (self node)
       (Str8 append "unnest(" (Str8 join ", " (List map sql-expr-name (List second node))) ")"))
@@ -3588,6 +3702,7 @@
 
 (provide sql/eval
   sql-eval sql-key-name sql-expr-name sql-scope sql-select-runner! sql-column
+  sql-column-also sql-range-values sql-call-filter
   sql-column-hidden? sql-column-hide sql-column-node sql-column-index
   sql-aggregated? sql-aggregate-call? sql-common-type sql-cast
   sql-windowed? sql-scope-windowed sql-window-aggregate

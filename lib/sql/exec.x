@@ -35,6 +35,7 @@
 (import sql/parse sql-parse)
 (import sql/eval
   sql-eval sql-expr-name sql-scope sql-select-runner! sql-column
+  sql-column-also sql-range-values sql-call-filter
   sql-column-hidden? sql-column-hide sql-column-node sql-column-index
   sql-common-type
   sql-aggregated? sql-aggregate-call? sql-cast
@@ -694,16 +695,25 @@
     (let ((plain (%sql-table-plain table)))
       (and (pair? plain) (eq? (first plain) (lit unnest))))))
 
-; LEFT joined to the unnest TABLE, whose list is read for each row of
-; LEFT: the row once beside each element.  A row whose list is empty or
-; NULL is gone, and in a LEFT JOIN is kept beside a NULL.  ON keeps the
-; pairs it is true of.  The column is named unnest, and so is its table,
-; when an alias does not say.
+; What TABLE, an unnest or a range, holds in SCOPE: (TYPE . VALUES)
+(def %sql-unnest-held
+  (fn (_ table scope)
+    (let ((args (List second table)) (range (rest (rest table))))
+      (if (null? range) (%sql-unnest-list args scope)
+        (sql-range-values (first range) (List map (fn (_ a) (sql-eval a scope)) args))))))
+
+; LEFT joined to TABLE, an unnest or a range, whose list is read for each
+; row of LEFT: the row once beside each element.  A row whose list is
+; empty or NULL is gone, and in a LEFT JOIN is kept beside a NULL.  ON keeps the
+; pairs it is true of.  The column has the alias's name, and so does its
+; table, and the function's when there is none; the function's name still
+; finds it, unless the alias named its column.
 (def %sql-unnest-join
   (fn (_ left table alias kind on outer)
     (when (List includes? kind (list (lit right) (lit full)))
       (error "Not implemented Error: unnest in a RIGHT or FULL JOIN"))
     (let ((args (List second (%sql-table-plain table)))
+          (range (rest (rest (%sql-table-plain table))))
           (names (%sql-table-names table))
           (scope-of (fn (_ row)
                       (if (and (null? (first left)) (null? outer)) ()
@@ -711,19 +721,25 @@
       (let ((named (List find %sql-named? args)))
         (unless (null? named)
           (error (Str8 append "Binder Error: Invalid named parameter \"" (List second named)
-                              "\" for function unnest"))))
-      (unless (or (null? args) (null? (rest args)))
+                              "\" for function "
+                              (if (null? range) "unnest" (first range))))))
+      (unless (or (not (null? range)) (null? args) (null? (rest args)))
         (error (Str8 str "Binder Error: No function matches the given name and argument types 'unnest("
                          (Str8 join ", "
                            (List map (fn (_ a) (sql-type-name (first (sql-eval a (scope-of (%sql-nulls (first left)))))))
                                      args))
                          ")'.")))
-      (let ((t (first (guard (_ (error "Binder Error: UNNEST requires a single list or array as input"))
-                        (%sql-unnest-list args (scope-of (%sql-nulls (first left))))))))
-        (let ((columns (List append (first left)
-                         (list (sql-column (if (null? alias) "unnest" alias)
-                                           (if (null? names) "unnest" (first names))
-                                           t)))))
+      (let ((t (let ((read (fn (_) (%sql-unnest-held (%sql-table-plain table)
+                                                     (scope-of (%sql-nulls (first left)))))))
+                 (first (if (null? range)
+                          (guard (_ (error "Binder Error: UNNEST requires a single list or array as input"))
+                            (read))
+                          (read)))))
+            (function (if (null? range) "unnest" (first range))))
+        (let ((columns (let ((named (if (null? alias) function alias)))
+                         (List append (first left)
+                           (list (if (null? names) (sql-column-also (sql-column named named t) function)
+                                   (sql-column named (first names) t)))))))
           (pair columns
             (List flat-map
               (fn (_ row)
@@ -732,7 +748,8 @@
                                 (or (null? on)
                                     (eq? (sql-truth (sql-eval on (sql-scope columns joined () outer))) #t)))
                               (List map (fn (_ x) (List append row (list x)))
-                                        (rest (%sql-unnest-list args (scope-of row)))))))
+                                        (rest (%sql-unnest-held (%sql-table-plain table)
+                                                                (scope-of row)))))))
                   (if (and (null? kept) (eq? kind (lit left)))
                     (list (List append row (list ())))
                     kept)))
@@ -878,15 +895,16 @@
         all))))
 
 ; An item's heading: its alias, a column's name as the table has it, or the
-; expression spelled out
+; expression spelled out.  A column found by the other name it answers to is
+; headed by that name.
 (def %sql-heading
   (fn (_ item columns)
     (let ((e (first item)))
       (match
         ((not (null? (List second item))) (List second item))
         ((and (eq? (first e) (lit col)) (not (null? columns)))
-          (List second
-            (List ref (sql-column-index e columns) columns)))
+          (let ((column (List ref (sql-column-index e columns) columns)))
+            (if (str=? (List ref 4 column) (List ref 3 e)) (List second column) (List ref 3 e))))
         ((sql-pointed? e) (List second (List second (List third e))))
         (#t (sql-expr-name e))))))
 
@@ -1051,6 +1069,7 @@
       ((sql-aggregate-call? e) ())
       ((eq? (first e) (lit over))
         (do (%sql-check-parts (List third (List second e)) keys columns)
+            (%sql-check-parts (List drop 4 (List second e)) keys columns)
             (%sql-check-parts (list (List third e) (List ref 3 e)) keys columns)))
       ((or (eq? (first e) (lit subquery)) (eq? (first e) (lit exists))) ())
       ((eq? (first e) (lit in-query)) (self (List second e) keys columns))
@@ -1414,6 +1433,9 @@
                             (%sql-run-ends runs 0))))
               (window (class-static-ref SqlWindow
                         (Str8 ->sym (sql-lower (List second call))))))
+          (unless (or (null? window) (null? (sql-call-filter call)))
+            (error (Str8 append "Binder Error: FILTER is not implemented for the window function \""
+                                (sql-lower (List second call)) "\"")))
           (List map pair
             (List map first sorted)
             (if (null? window) (%sql-window-aggregated call part)
