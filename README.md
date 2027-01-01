@@ -163,10 +163,14 @@ What is built:
   pages, its columns in DuckDB's types for their declared ones, a table
   made `WITHOUT ROWID` from the index its rows are in, and a view by
   running the statement the file keeps for it. `COPY table TO 'file'`, `COPY
-  (SELECT ...) TO 'file'` and `COPY table FROM 'file'`, as CSV or as
+  (SELECT ...) TO 'file'` and `COPY table FROM 'file'`, as CSV, as
   JSON, an object a line, a list written as an array and a struct as an
-  object; `COPY` takes `DELIMITER` (or `SEP`), `NULLSTR`, `QUOTE`,
-  `ESCAPE` and, reading, `COMMENT` beside `FORMAT` and `HEADER`.
+  object, or as Parquet, each column in the type DuckDB writes it in,
+  lists and structs too; `COPY` takes `DELIMITER` (or `SEP`), `NULLSTR`,
+  `QUOTE`, `ESCAPE` and, reading, `COMMENT` beside `FORMAT` and `HEADER`
+  for a CSV, and `COMPRESSION` (or `CODEC`) for a Parquet file it writes:
+  `snappy`, which is what it is when nothing is said, `gzip` or
+  `uncompressed`.
 - **Subqueries.** A select statement in parentheses for its one value,
   after `[NOT] IN`, after `[NOT] EXISTS`, and as a table of a `FROM`;
   `WITH name AS (...)`, with the columns named after the name if

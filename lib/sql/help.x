@@ -146,6 +146,8 @@
             "                       DELIMITER ';', NULLSTR 'NA', QUOTE '''',"
             "                       ESCAPE '\\')]"
             "COPY (SELECT ...) TO 'file'"
+            "COPY table TO 'file.parquet' [(FORMAT parquet,"
+            "                       COMPRESSION snappy | gzip | uncompressed)]"
             "COPY table FROM 'file'"
             "A CSV's first row names its columns when it is all text.  A"
             "column's type is found from its values: whole numbers a BIGINT,"
@@ -156,7 +158,8 @@
             "ending, or by an alias.  A name ending .json, .ndjson or .jsonl is"
             "JSON, one ending .parquet Parquet, any other CSV, with commas.")
       (list "SELECT name, score FROM 'people.csv' WHERE active ORDER BY score DESC;"
-            "COPY (SELECT * FROM t WHERE a > 1) TO 'out.json';"))
+            "COPY (SELECT * FROM t WHERE a > 1) TO 'out.json';"
+            "COPY t TO 'out.parquet';"))
     (list "drop" "A table gone."
       (list "DROP TABLE [IF EXISTS] name")
       (list "DROP TABLE IF EXISTS t;"))

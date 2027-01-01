@@ -63,7 +63,9 @@
 ; database, (attached DATABASE TABLE SCHEMA).
 ;
 ;   (copy-to SOURCE PATH FORMAT HEADER)   SOURCE a table's name or a select
-;                                         statement; FORMAT a name or nil
+;                                         statement; FORMAT a name or nil;
+;                                         HEADER #t, #f, or unsaid when the
+;                                         statement does not say
 ;   (copy-from TABLE PATH FORMAT)
 ;
 ; An expression, its head the name sql/eval's classes know it by:
@@ -1700,8 +1702,8 @@
         (pair (list "QUOTE") "quote") (pair (list "ESCAPE") "escape") (pair (list "COMMENT") "comment")))
 
 ; One option of a COPY, TS at its name: FORMAT and a name, HEADER and
-; maybe true or false, or one of %sql-copy-text-options and a text, as
-; ((NAME VALUE) . tokens-left)
+; maybe true or false, COMPRESSION or CODEC and a name or a text, or one
+; of %sql-copy-text-options and a text, as ((NAME VALUE) . tokens-left)
 (def %sql-copy-option
   (fn (_ ts)
     (match
@@ -1712,6 +1714,10 @@
           ((%sql-kw? (rest ts) "TRUE") (pair (list (lit header) #t) (rest (rest ts))))
           ((%sql-kw? (rest ts) "FALSE") (pair (list (lit header) #f) (rest (rest ts))))
           (#t (pair (list (lit header) #t) (rest ts)))))
+      ((and (or (%sql-word? ts "COMPRESSION") (%sql-word? ts "CODEC")) (not (null? (rest ts)))
+            (or (eq? (first (List second ts)) (lit str)) (%sql-name? (rest ts))))
+        (pair (list "compression" (list (lit str) (List second (List second ts))))
+              (rest (rest ts))))
       ((and (not (null? (rest ts))) (eq? (first (List second ts)) (lit str))
             (List any? (fn (_ o) (List any? (fn (_ word) (%sql-word? ts word)) (first o)))
                        %sql-copy-text-options))
@@ -1754,7 +1760,7 @@
           (pair (if (%sql-word? after "TO")
                   (list (lit copy-to) (first source) path
                         (%sql-option (first options) (lit format) ())
-                        (%sql-option (first options) (lit header) #t)
+                        (%sql-option (first options) (lit header) (lit unsaid))
                         (%sql-copy-file-options (first options)))
                   (list (lit copy-from) (first source) path
                         (%sql-option (first options) (lit format) ())
