@@ -47,11 +47,12 @@ What is built:
   the month's last. `year month day hour minute second quarter
   week isoyear yearweek decade century millennium era millisecond
   microsecond nanosecond dayofweek isodow dayofyear julian date_part
-  EXTRACT date_trunc date_diff dayname monthname last_day strftime now
-  current_date today`. To and from a count since 1970: `epoch epoch_ms
-  epoch_us epoch_ns to_timestamp`. Of numbers: `make_date make_time
-  make_timestamp make_timestamp_ms make_timestamptz`, and an interval by
-  `to_years`, `to_days`, `to_seconds` and the like.
+  EXTRACT date_trunc date_diff dayname monthname last_day age
+  time_bucket strftime strptime try_strptime now current_date today`. To
+  and from a count since 1970: `epoch epoch_ms epoch_us epoch_ns
+  to_timestamp`. Of numbers: `make_date make_time make_timestamp
+  make_timestamp_ms make_timestamptz`, and an interval by `to_years`,
+  `to_days`, `to_seconds` and the like.
 - **Time zones.** TIMESTAMP WITH TIME ZONE, or TIMESTAMPTZ: a moment,
   shown on the session's clock with its offset. Text may end in an
   offset or a zone's name. `SET TimeZone = 'Europe/Paris'` names the
@@ -287,7 +288,7 @@ No script runs against Oracle's MySQL.
   is its `/`.
 - A time's minutes and seconds past 59 are not refused.
 - A time zone is one the system has a file for; DuckDB carries its own.
-  `strftime` has no `%Z`, and there is no TIME WITH TIME ZONE.
+  There is no TIME WITH TIME ZONE.
 - `round` takes one argument; `LIKE` has no `ESCAPE`; `ILIKE` folds
   ASCII letters only.
 - Groups come in the order their keys first appear; DuckDB promises no

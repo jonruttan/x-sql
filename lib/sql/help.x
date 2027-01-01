@@ -629,7 +629,19 @@
           "an interval of that many microseconds"
           "dates" (list))
     (list "strftime" "strftime(value, format)"
-          "the value written as the format says: %Y %y %m %d %H %M %S %B %b %A %a %j"
+          "the value written as the format says: %Y-%m-%d %H:%M:%S, %b and %B a month's name, %a and %A a day's, %I %p the hour by the half day, %f what is past the second, %j the day of the year, %V the week"
+          "dates" (list))
+    (list "strptime" "strptime(text, format)"
+          "the timestamp a text is, read as the format says; of a list of formats, the first that reads it"
+          "dates" (list))
+    (list "try_strptime" "try_strptime(text, format)"
+          "the same, and NULL for text the format does not read"
+          "dates" (list))
+    (list "age" "age(later[, earlier])"
+          "the years, months, days and time between two moments; of one, up to the start of today"
+          "dates" (list))
+    (list "time_bucket" "time_bucket(width, value[, offset])"
+          "the start of the stretch of that width the value is in; the last argument moves them by an interval, names a moment one begins at, or names a time zone"
           "dates" (list))
     (list "now" "now()"
           "this moment, with a time zone"
