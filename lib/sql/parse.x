@@ -14,7 +14,8 @@
 ; A statement, its head the name sql/exec's SqlStatement knows it by:
 ;   (select ITEMS FROM WHERE ORDER LIMIT OFFSET GROUP HAVING DISTINCT QUALIFY)
 ;       ITEMS   a list of (EXPR ALIAS), ALIAS nil or text; EXPR may be
-;               (unnest ARGS), a row for each element of a list
+;               (unnest ARGS [NAME]), a row for each element of a list, or,
+;               with a NAME, range or generate_series, for each value it gives
 ;               (named NAME EXPR), an argument written name := value
 ;               (star QUALIFIER [LISTS]), every column, or every column of
 ;               one table; LISTS, when the star has any, is (EXCLUDES
@@ -108,7 +109,8 @@
 ;                               heading spells back: (subscript) value[i],
 ;                               (slice OPEN-LOW OPEN-HIGH) value[low:high],
 ;                               (field) (value).name, (struct) a struct in
-;                               braces or struct_pack(name := value)
+;                               braces or struct_pack(name := value),
+;                               (filter TEST) an aggregate's FILTER
 ;   (lambda NAMES BODY)     lambda x: body, read only by the function it
 ;                               is an argument of.  A list comprehension
 ;                               is the calls DuckDB reads it as.
@@ -635,7 +637,8 @@
                       (%sql-kw? ts "ROW"))
                   (%sql-op? (rest ts) "("))
               (%sql-windowed
-                (%sql-unnest-call (%sql-call (List second (first ts)) (rest (rest ts))))))
+                (%sql-filtered
+                  (%sql-unnest-call (%sql-call (List second (first ts)) (rest (rest ts)))))))
             ((%sql-name? ts) (%sql-column-name ts))
             (#t (%sql-near ts))))))))
 
@@ -729,6 +732,21 @@
               (pair (list (first partition) (first order) (first frame) base)
                     (rest (rest frame)))
               (%sql-near (rest frame)))))))))
+
+; A call just read, as it is, or with the FILTER that follows it, whose
+; WHERE may be left out
+(def %sql-filtered
+  (fn (_ call)
+    (let ((ts (rest call)))
+      (if (not (and (%sql-word? ts "FILTER") (%sql-op? (rest ts) "("))) call
+        (do (when (eq? (first (first call)) (lit unnest))
+              (error "Invalid Input Error: \"DISTINCT\", \"FILTER\", and \"ORDER BY\" are not applicable to \"UNNEST\""))
+            (let ((after (rest (rest ts))))
+              (let ((test (%sql-expr (if (%sql-kw? after "WHERE") (rest after) after))))
+                (if (%sql-op? (rest test) ")")
+                  (pair (List append (first call) (list (list (lit filter) (first test))))
+                        (rest (rest test)))
+                  (%sql-near (rest test))))))))))
 
 ; A call just read, as it is, or OVER the window that follows it: one
 ; written out, or one a WINDOW clause names
@@ -1134,6 +1152,17 @@
       (if (%sql-op? (rest q) ")") (pair (first q) (rest (rest q)))
         (%sql-near (rest q))))))
 
+; The functions that are a table of the numbers or the moments they give
+(def %sql-range-functions (list "range" "generate_series"))
+
+; A call of one of %sql-range-functions, TS at its name, as
+; ((unnest ARGS NAME) . tokens-left)
+(def %sql-range-table
+  (fn (_ ts)
+    (let ((name (sql-lower (List second (first ts)))))
+      (let ((call (%sql-call name (rest (rest ts)))))
+        (pair (list (lit unnest) (List third (first call)) name) (rest call))))))
+
 ; What a FROM names: a table, a select statement in parentheses, or rows
 ; after VALUES, as (TABLE . tokens-left)
 (def %sql-table
@@ -1149,6 +1178,9 @@
       ((%sql-word? ts "VALUES") (%sql-values (rest ts)))
       ((and (%sql-word? ts "UNNEST") (%sql-op? (rest ts) "("))
         (%sql-unnest-call (%sql-call "unnest" (rest (rest ts)))))
+      ((and (%sql-op? (rest ts) "(")
+            (List any? (fn (_ name) (%sql-word? ts (sql-upper name))) %sql-range-functions))
+        (%sql-range-table ts))
       ((and (%sql-name? ts) (%sql-op? (rest ts) ".") (%sql-name? (List drop 2 ts)))
         (%sql-attached-table ts))
       (#t (pair (%sql-name ts) (rest ts))))))
