@@ -27,6 +27,7 @@
 (import x/type/list)
 (import x/type/str)
 (import x/reader/lexer)
+(import x/reader/reader)
 (import x/type/dict)
 (import sql/words sql-upper sql-reserved sql-ops)
 
@@ -116,4 +117,39 @@
 (def sql-tokenize
   (fn (_ text) (%sql-cook (%sql-parse-lexer read-str text) ())))
 
-(provide sql/lex sql-lexer-rules sql-lex sql-tokenize)
+; --- a source on the reader's input ------------------------------------------
+; A statement is read off the input the reader is on, a token at a time
+; (Lexer with-input, read-token), and no more of the source is held than
+; the statement being read.
+
+; THUNK run with the reader's input lent to the lexer
+(def sql-with-input (fn (_ thunk) (%sql-lexer with-input thunk)))
+
+; The next statement on the input, as sql-lex's tokens: every byte of it,
+; its semicolon the last.  The end of the input, or its closing fence,
+; closes a statement left open; nil when nothing is left.
+(def sql-input-statement
+  (fn (_)
+    ((fn (self acc)
+       (let ((tok (%sql-lexer read-token)))
+         (match
+           ((Reader eof? tok) (List reverse acc))
+           ((and (eq? (first tok) (lit op)) (str=? (List second tok) ";"))
+             (List reverse (pair tok acc)))
+           (#t (self (pair tok acc))))))
+     ())))
+
+; The text sql-lex's tokens RAW were read from
+(def sql-tokens-text
+  (fn (_ raw) (Str8 join "" (List map (fn (_ tok) (List second tok)) raw))))
+
+; sql-lex's tokens RAW as the parser's: the blanks and the comments
+; dropped, the rest as sql-tokenize answers them
+(def sql-tokens-cook
+  (fn (_ raw)
+    (%sql-cook
+      (List reject (fn (_ tok) (or (eq? (first tok) (lit blank)) (eq? (first tok) (lit comment)))) raw)
+      ())))
+
+(provide sql/lex sql-lexer-rules sql-lex sql-tokenize
+  sql-with-input sql-input-statement sql-tokens-text sql-tokens-cook)

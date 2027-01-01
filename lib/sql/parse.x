@@ -1808,6 +1808,10 @@
 
 (def sql-parse (fn (_ text) (%sql-statements (sql-tokenize text))))
 
+; The statements the parser's tokens TS spell, as sql-parse answers a
+; text's: one statement's tokens, read off the reader's input, give one
+(def sql-parse-tokens (fn (_ ts) (%sql-statements ts)))
+
 ; The type TEXT names, as a cast reads it.  The reader of a type looks at
 ; the token after it, so the text is read with a parenthesis after it, as
 ; it stands in a cast.
@@ -1818,4 +1822,4 @@
         (first (first read))
         (%sql-near (rest read))))))
 
-(provide sql/parse sql-parse sql-type-read)
+(provide sql/parse sql-parse sql-parse-tokens sql-type-read)

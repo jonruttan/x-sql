@@ -9,7 +9,8 @@
 (module sql/base)
 (import x/type/list)
 (import x/type/str)
-(import sql/parse sql-parse)
+(import sql/parse sql-parse sql-parse-tokens)
+(import sql/lex sql-with-input sql-input-statement sql-tokens-text sql-tokens-cook)
 (import sql/exec sql-execute sql-open-file!)
 (import x/repl/ansi)
 (import x/type/dict)
@@ -408,6 +409,36 @@
                 shown)))
           (sql-parse text))))))
 
+; (sql-run-input) -- the statements of the source the reader's input is on,
+; to its end or its closing fence, run in order as they are read: a
+; statement runs when its semicolon is read, and no more of the source is
+; held than the statement being read.  The answer is what the last
+; statement that had a result left, the result itself and not its text
+; (sql-render shows one), or nil.  With a server each statement goes to it
+; as it was written, and the answer is the text the last one gave.
+(def sql-run-input
+  (fn (_)
+    (sql-with-input
+      (fn (_)
+        ((fn (self last)
+           (let ((raw (sql-input-statement)))
+             (if (null? raw) last
+               (self
+                 (if (%sql-session has? (lit run))
+                   (if (null? (sql-tokens-cook raw)) last
+                     (do (List for-each
+                           (fn (_ key) (when (%sql-session has? key) (%sql-session del! key)))
+                           (list (lit listed) (lit named)))
+                         ((%sql-session get (lit run)) (sql-tokens-text raw))))
+                   (List fold
+                     (fn (_ kept s)
+                       (let ((result (sql-execute s)))
+                         (let ((now (if (null? result) kept result)))
+                           (Heap collect)
+                           now)))
+                     last (sql-parse-tokens (sql-tokens-cook raw))))))))
+         ())))))
+
 ; An error as it is shown: the kind it opens with, up to "Error:", bold red
 ; on a terminal that takes colour
 (def sql-error-text
@@ -471,7 +502,7 @@
 (def sql-main (fn (_ ops) (%sql-operands ops #f)))
 
 (provide sql/base
-  sql-version sql-run sql-error-text sql-main sql-url-parse sql-connect! sql-open! sql-operand-file
+  sql-version sql-run sql-run-input sql-error-text sql-main sql-url-parse sql-connect! sql-open! sql-operand-file
   sql-disconnect! sql-connection sql-connection-secure? sql-remote-text
   sql-session! sql-server-tables sql-server-columns sql-server-column-names
   sql-pg-results sql-ssl-roots)

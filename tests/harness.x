@@ -90,3 +90,28 @@
 (import sql/render sql-value-class)
 (import sql/eval sql-function-names)
 (import sql/help sql-help-function)
+
+(import x/reader/reader)
+(import x/repl/lang)
+(import sql/base sql-run-input)
+(import sql/render sql-render)
+(import sql/repl sql-repl-register!)
+(sql-repl-register!)
+
+; TEXT written to a fresh file and F called with the file as the reader's
+; input; the file removed
+(def sql-source
+  (fn (_ text f)
+    (let ((t (File temp "/tmp/x-spec-sql-")))
+      (File close (first t))
+      (File write-all (rest t) text)
+      (let ((r (guard (e (do (File unlink (rest t)) (error e)))
+                 (Reader with-file (rest t) f))))
+        (File unlink (rest t))
+        r))))
+
+; TEXT's statements run as a source on the reader's input: the last result
+(def sql-in (fn (_ text) (sql-source text (fn (_) (sql-run-input)))))
+
+; A result as it is shown, nothing for none
+(def sql-shown (fn (_ r) (if (null? r) "" (sql-render r))))

@@ -28,7 +28,7 @@ here.
 
 ## Status
 
-Pre-release: no release has been cut. Paired with x-lang v0.73.0
+Pre-release: no release has been cut. Paired with x-lang v0.74.0
 (`bundle.xon` is the checkable row).
 
 What is built:
