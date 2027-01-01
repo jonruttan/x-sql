@@ -45,8 +45,13 @@ What is built:
   INTERVAL. A date and a count of days, a moment and
   an interval, two moments apart; a month added keeps the day or takes
   the month's last. `year month day hour minute second quarter
-  dayofweek dayofyear date_part EXTRACT date_trunc date_diff dayname
-  monthname last_day make_date strftime now current_date today`.
+  week isoyear yearweek decade century millennium era millisecond
+  microsecond nanosecond dayofweek isodow dayofyear julian date_part
+  EXTRACT date_trunc date_diff dayname monthname last_day strftime now
+  current_date today`. To and from a count since 1970: `epoch epoch_ms
+  epoch_us epoch_ns to_timestamp`. Of numbers: `make_date make_time
+  make_timestamp make_timestamp_ms make_timestamptz`, and an interval by
+  `to_years`, `to_days`, `to_seconds` and the like.
 - **Time zones.** TIMESTAMP WITH TIME ZONE, or TIMESTAMPTZ: a moment,
   shown on the session's clock with its offset. Text may end in an
   offset or a zone's name. `SET TimeZone = 'Europe/Paris'` names the

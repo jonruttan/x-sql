@@ -337,40 +337,84 @@
 (def sql-day-of-year
   (fn (_ days) (+ (- days (sql-days (first (sql-civil days)) 1 1)) 1)))
 
+; The ISO week a day is in, as (YEAR . WEEK): a week is its Thursday's, and
+; begins on a Monday
+(def sql-iso-week
+  (fn (_ days)
+    (let ((thursday (+ (- days (sql-floor-mod (+ days 3) 7)) 3)))
+      (pair (first (sql-civil thursday))
+            (+ (Num quotient (- (sql-day-of-year thursday) 1) 7) 1)))))
+
+; The parts of a date and a time, each with the other names DuckDB has for
+; it
+(def %sql-part-names
+  (list (list "year" "y" "yr" "yrs" "years")
+        (list "quarter" "quarters")
+        (list "month" "mon" "mons" "months")
+        (list "day" "d" "days" "dayofmonth")
+        (list "decade" "dec" "decs" "decades")
+        (list "century" "c" "cent" "centuries")
+        (list "millennium" "mil" "mils" "millennia" "millenium")
+        (list "week" "w" "weeks" "weekofyear")
+        (list "dow" "dayofweek" "weekday")
+        (list "doy" "dayofyear")
+        (list "hour" "h" "hr" "hrs" "hours")
+        (list "minute" "m" "min" "mins" "minutes")
+        (list "second" "s" "sec" "secs" "seconds")
+        (list "millisecond" "ms" "msec" "msecs" "milliseconds")
+        (list "microsecond" "us" "usec" "usecs" "microseconds")))
+
+; The part WORD names, by the first of its names; a word that is none of
+; them is itself, in lower case
+(def sql-part-name
+  (fn (_ word)
+    (let ((lower (sql-lower word)))
+      (let ((row (List find (fn (_ names) (List includes? lower names)) %sql-part-names)))
+        (if (null? row) lower (first row))))))
+
 ; A unit moments are counted in whole: its name, whether it is counted in
-; months or in microseconds, and how many of those it is
+; months or in microseconds, how many of those it is, and how many lie
+; between the start of one and 1970.  A week begins on a Monday, and 1970
+; on a Thursday.
 (def %sql-whole-units
-  (list (list "year" (lit months) 12) (list "quarter" (lit months) 3)
-        (list "month" (lit months) 1)
-        (list "day" (lit micros) sql-micros-day)
-        (list "hour" (lit micros) sql-micros-hour)
-        (list "minute" (lit micros) sql-micros-minute)
-        (list "second" (lit micros) sql-micros-second)))
+  (list (list "millennium" (lit months) 12000 0) (list "century" (lit months) 1200 0)
+        (list "decade" (lit months) 120 0)
+        (list "year" (lit months) 12 0) (list "quarter" (lit months) 3 0)
+        (list "month" (lit months) 1 0)
+        (list "week" (lit micros) (* 7 sql-micros-day) (* 3 sql-micros-day))
+        (list "day" (lit micros) sql-micros-day 0)
+        (list "hour" (lit micros) sql-micros-hour 0)
+        (list "minute" (lit micros) sql-micros-minute 0)
+        (list "second" (lit micros) sql-micros-second 0)
+        (list "millisecond" (lit micros) 1000 0)
+        (list "microsecond" (lit micros) 1 0)))
 
 (def %sql-whole-unit
   (fn (_ word)
-    (let ((lower (sql-lower word)))
-      (let ((row (List find
-                   (fn (_ r) (or (str=? (first r) lower) (str=? (Str8 append (first r) "s") lower)))
-                   %sql-whole-units)))
+    (let ((name (sql-part-name word)))
+      (let ((row (List find (fn (_ r) (str=? (first r) name)) %sql-whole-units)))
         (when (null? row)
           (error (Str8 append "Conversion Error: extract specifier \"" word "\" not recognized")))
         row))))
 
-; Which of its unit's whole ones a moment is in: the years, quarters or
-; months since year 0, or the days, hours, minutes or seconds since 1970
+; Which of its unit's whole ones a moment is in: of a unit of months, since
+; year 0, and of a shorter one, since 1970
 (def %sql-unit-index
   (fn (_ unit micros)
     (if (eq? (List second unit) (lit months))
       (let ((civil (sql-civil (sql-floor-div micros sql-micros-day))))
         (sql-floor-div (+ (* (first civil) 12) (- (List second civil) 1)) (List third unit)))
-      (sql-floor-div micros (List third unit)))))
+      (sql-floor-div (+ micros (List ref 3 unit)) (List third unit)))))
 
-; How many of the unit WORD names begin between two moments
+; How many of the unit WORD names begin between two moments.  Weeks are
+; the sevens of days between them, whatever day each is, as DuckDB counts
+; them.
 (def sql-moment-diff
   (fn (_ word from to)
     (let ((unit (%sql-whole-unit word)))
-      (- (%sql-unit-index unit to) (%sql-unit-index unit from)))))
+      (if (str=? (first unit) "week")
+        (Num quotient (- (sql-floor-div to sql-micros-day) (sql-floor-div from sql-micros-day)) 7)
+        (- (%sql-unit-index unit to) (%sql-unit-index unit from))))))
 
 ; The moment its unit's whole one begins that a moment is in
 (def sql-moment-trunc
@@ -381,7 +425,7 @@
           (let ((months (* index (List third unit))))
             (* (sql-days (sql-floor-div months 12) (+ (sql-floor-mod months 12) 1) 1)
                sql-micros-day))
-          (* index (List third unit)))))))
+          (- (* index (List third unit)) (List ref 3 unit)))))))
 
 (provide sql/time
   sql-micros-second sql-micros-minute sql-micros-hour sql-micros-day
@@ -391,4 +435,4 @@
   sql-interval-units sql-interval-of sql-interval-add sql-interval-times
   sql-interval-negated sql-timestamp-plus sql-micros-interval
   sql-interval-micros sql-day-names sql-month-names sql-day-of-year
-  sql-moment-diff sql-moment-trunc)
+  sql-iso-week sql-part-name sql-moment-diff sql-moment-trunc)

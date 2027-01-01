@@ -41,7 +41,7 @@
   sql-date-read sql-clock-read sql-timestamp-read sql-interval-read
   sql-interval-of sql-interval-add sql-interval-times sql-interval-negated
   sql-timestamp-plus sql-micros-interval sql-interval-micros sql-day-names
-  sql-month-names sql-day-of-year sql-moment-diff sql-moment-trunc)
+  sql-month-names sql-day-of-year sql-iso-week sql-part-name sql-moment-diff sql-moment-trunc)
 (import sql/zone
   sql-zone-find sql-zone-offset sql-zone-utc sql-zone-name sql-zone-session)
 (import sql/number
@@ -1097,44 +1097,320 @@
     (unless (List all? (fn (_ a) (or (%sql-moment-type? (first a)) (%sql-null-type? (first a)))) args)
       (%sql-no-match name all))))
 
+; V, a date, a time, a moment or an interval, as microseconds: a date's and
+; a moment's since 1970, and a month of an interval thirty days
+(def %sql-epoch-micros
+  (fn (_ v)
+    (match
+      ((eq? (first v) (lit interval)) (sql-interval-micros (rest v)))
+      ((eq? (first v) (lit date)) (* (rest v) sql-micros-day))
+      (#t (rest v)))))
+
+; MICROS over UNIT as a double
+(def %sql-micros-over
+  (fn (_ micros unit)
+    (/ (%sql-as-double (pair (lit hugeint) micros)) (Float from unit))))
+
+; A year of an interval in days, where it is taken in seconds
+(def %sql-year-seconds 31557600)
+
+; The day a date or a timestamp is on
+(def %sql-day-of (fn (_ v) (sql-floor-div (%sql-moment v) sql-micros-day)))
+
+; Which run of SPAN years the year YEAR is in, the first ending with the
+; year SPAN
+(def %sql-years-span
+  (fn (_ year span)
+    (if (> year 0) (+ (Num quotient (- year 1) span) 1) (- (Num quotient year span) 1))))
+
+; How many seconds the clock V is shown on is ahead of UTC; a value with no
+; zone is ahead by none
+(def %sql-zone-ahead
+  (fn (_ v)
+    (if (%sql-zoned? (first v)) (%sql-zone-seconds (rest v) (sql-zone-session)) 0)))
+
+; The years of V, whole ones of an interval
+(def %sql-years-of
+  (fn (_ v)
+    (if (eq? (first v) (lit interval)) (Num quotient (first (rest v)) 12)
+      (first (%sql-civil-of v)))))
+
 ; A part of a date, a time, a timestamp or an interval: a static method a
 ; part's name, of a value that is not NULL
 (def-class SqlPart ()
   (static
-    (method year (self v)
-      (if (eq? (first v) (lit interval)) (Num quotient (first (rest v)) 12)
-        (first (%sql-civil-of v))))
+    (method year (self v) (%sql-years-of v))
     (method month (self v)
       (if (eq? (first v) (lit interval)) (Num remainder (first (rest v)) 12)
         (List second (%sql-civil-of v))))
     (method day (self v)
       (if (eq? (first v) (lit interval)) (List second (rest v))
         (List third (%sql-civil-of v))))
+    (method decade (self v) (Num quotient (%sql-years-of v) 10))
+    (method century (self v)
+      (if (eq? (first v) (lit interval)) (Num quotient (%sql-years-of v) 100)
+        (%sql-years-span (%sql-years-of v) 100)))
+    (method millennium (self v)
+      (if (eq? (first v) (lit interval)) (Num quotient (%sql-years-of v) 1000)
+        (%sql-years-span (%sql-years-of v) 1000)))
+    (method era (self v) (if (> (%sql-years-of v) 0) 1 0))
     (method hour (self v) (Num quotient (%sql-clock-of v) sql-micros-hour))
     (method minute (self v)
       (Num remainder (Num quotient (%sql-clock-of v) sql-micros-minute) 60))
     (method second (self v)
       (Num remainder (Num quotient (%sql-clock-of v) sql-micros-second) 60))
-    (method dayofweek (self v) (List ref 3 (%sql-civil-of v)))
-    (method dow (self v) (SqlPart dayofweek v))
-    (method dayofyear (self v)
-      (sql-day-of-year (sql-floor-div (%sql-moment v) sql-micros-day)))
-    (method doy (self v) (SqlPart dayofyear v))
-    (method quarter (self v) (+ (Num quotient (- (List second (%sql-civil-of v)) 1) 3) 1))))
+    ; The seconds and what is past them, in thousandths or in millionths
+    (method millisecond (self v)
+      (Num quotient (Num remainder (%sql-clock-of v) sql-micros-minute) 1000))
+    (method microsecond (self v) (Num remainder (%sql-clock-of v) sql-micros-minute))
+    (method dow (self v) (List ref 3 (%sql-civil-of v)))
+    (method isodow (self v) (let ((d (SqlPart dow v))) (if (= d 0) 7 d)))
+    (method doy (self v) (sql-day-of-year (%sql-day-of v)))
+    (method week (self v) (rest (sql-iso-week (%sql-day-of v))))
+    (method isoyear (self v) (first (sql-iso-week (%sql-day-of v))))
+    (method yearweek (self v)
+      (let ((week (sql-iso-week (%sql-day-of v)))) (+ (* 100 (first week)) (rest week))))
+    (method quarter (self v)
+      (+ (Num quotient
+           (if (eq? (first v) (lit interval)) (Num remainder (first (rest v)) 12)
+             (- (List second (%sql-civil-of v)) 1))
+           3)
+         1))
+    ; Seconds, a double: a year of an interval is 365 days and a quarter
+    (method epoch (self v)
+      (%sql-micros-over
+        (if (eq? (first v) (lit interval))
+          (+ (* (%sql-years-of v) %sql-year-seconds sql-micros-second)
+             (sql-interval-micros
+               (pair (Num remainder (first (rest v)) 12) (rest (rest v)))))
+          (%sql-epoch-micros v))
+        sql-micros-second))
+    (method julian (self v)
+      (+ (Float from (+ (%sql-day-of v) %sql-julian-day))
+         (%sql-micros-over (%sql-clock-of v) sql-micros-day)))
+    (method timezone (self v) (%sql-zone-ahead v))
+    (method timezone_hour (self v) (Num quotient (%sql-zone-ahead v) 3600))
+    (method timezone_minute (self v)
+      (Num remainder (Num quotient (%sql-zone-ahead v) 60) 60))))
 
-; The part NAME names of the one value of ARGS, a BIGINT
+; 1970 as a day of the Julian count
+(def %sql-julian-day 2440588)
+
+; The parts a time of day has, those an interval has besides, and those
+; that are a double
+(def %sql-time-parts
+  (list "hour" "minute" "second" "millisecond" "microsecond" "epoch"
+        "timezone" "timezone_hour" "timezone_minute"))
+(def %sql-interval-parts
+  (list "year" "quarter" "month" "day" "decade" "century" "millennium"
+        "hour" "minute" "second" "millisecond" "microsecond" "epoch"))
+(def %sql-double-parts (list "epoch" "julian"))
+
+; Whether a value of the type T has the part NAME
+(def %sql-has-part?
+  (fn (_ t name)
+    (match
+      ((eq? t (lit time)) (List includes? name %sql-time-parts))
+      ((eq? t (lit interval)) (List includes? name %sql-interval-parts))
+      ((eq? t (lit date)) (not (Str8 starts? "timezone" name)))
+      (#t #t))))
+
+; The part WORD names of the value V, a BIGINT, or a DOUBLE for the epoch
+; and the Julian day; REFUSED is called when V's type has no such part
+(def %sql-part-of
+  (fn (_ word v refused)
+    (let ((name (sql-part-name word)))
+      (let ((part (class-static-ref SqlPart (Str8 ->sym name))))
+        (when (null? part)
+          (error (Str8 append "Conversion Error: extract specifier \"" word "\" not recognized")))
+        (unless (or (%sql-null-type? (first v))
+                    (and (%sql-temporal? (first v)) (%sql-has-part? (first v) name)))
+          (refused name))
+        (pair (if (List includes? name %sql-double-parts) (lit double) (lit bigint))
+              (if (%sql-null? v) () (part SqlPart v)))))))
+
+; The part the function NAME answers of its one argument
 (def %sql-part
   (fn (_ name args)
     (%sql-arity name args (list 1))
-    (let ((v (first args)) (part (class-static-ref SqlPart (Str8 ->sym (sql-lower name)))))
-      (when (null? part)
-        (error (Str8 append "Conversion Error: extract specifier \"" name "\" not recognized")))
+    (%sql-part-of name (first args)
+      (fn (_ part)
+        (if (and (eq? (first (first args)) (lit interval)) (not (str=? part "julian")))
+          (error (Str8 append "Not implemented Error: interval units \"" part "\" not recognized"))
+          (%sql-no-match name args))))))
+
+; What NAME, epoch_ms and its like, answers of ARGS, a BIGINT: a value's
+; microseconds, each as CONVERT makes it
+(def %sql-epoch-in
+  (fn (_ name args convert)
+    (%sql-arity name args (list 1))
+    (let ((v (first args)))
       (unless (or (%sql-temporal? (first v)) (%sql-null-type? (first v)))
-        (%sql-no-match (sql-lower name) args))
-      (when (and (eq? (first v) (lit time))
-                 (not (List includes? (sql-lower name) (list "hour" "minute" "second"))))
-        (%sql-no-match (sql-lower name) args))
-      (pair (lit bigint) (if (%sql-null? v) () (part SqlPart v))))))
+        (%sql-no-match name args))
+      (pair (lit bigint) (if (%sql-null? v) () (convert (%sql-epoch-micros v)))))))
+
+; MICROS as nanoseconds, where a BIGINT holds them
+(def %sql-nanos
+  (fn (_ micros)
+    (let ((n (* micros 1000)))
+      (if (%sql-fits? (lit bigint) n) n
+        (error "Conversion Error: Could not convert Timestamp(US) to Timestamp(NS)")))))
+
+; --- dates, times and intervals made of numbers ------------------------------
+
+; The integer types a BIGINT holds every value of
+(def %sql-bigint-types
+  (list (lit tinyint) (lit smallint) (lit integer) (lit bigint)
+        (lit utinyint) (lit usmallint) (lit uinteger)))
+
+; V is an integer, a text that is to spell one, or NULL
+(def %sql-bigint-like?
+  (fn (_ v)
+    (or (List includes? (first v) %sql-bigint-types) (eq? (first v) (lit varchar))
+        (%sql-null-type? (first v)))))
+
+; V is a number, a text that is to spell one, or NULL
+(def %sql-double-like?
+  (fn (_ v) (or (%sql-numeric-or-null? (first v)) (eq? (first v) (lit varchar)))))
+
+; The one argument of NAME, LIKE? what it takes, as the value of the type
+; RESULT that MAKE answers of it in the type FROM; NULL for a NULL
+(def %sql-made-of-one
+  (fn (_ name args like? from result make)
+    (%sql-arity name args (list 1))
+    (unless (like? (first args)) (%sql-no-match name args))
+    (pair result
+      (if (%sql-null? (first args)) () (make (sql-cast (first args) from))))))
+
+; The most microseconds a timestamp is from 1970
+(def %sql-most-micros (- %sql-2^63 2))
+
+(def %sql-timestamp-held?
+  (fn (_ micros) (and (<= micros %sql-most-micros) (>= micros (- 0 %sql-most-micros)))))
+
+(def %sql-timestamp-of-micros
+  (fn (_ micros)
+    (if (%sql-timestamp-held? micros) micros
+      (error (Str8 str "Conversion Error: Timestamp microseconds out of range: " micros)))))
+
+(def %sql-timestamp-of-millis
+  (fn (_ millis)
+    (if (%sql-timestamp-held? (* millis 1000)) (* millis 1000)
+      (error "Conversion Error: Could not convert Timestamp(MS) to Timestamp(US)"))))
+
+; The double X times SCALE as the nearest integer, or nil when it is none
+; or more than a BIGINT holds
+(def %sql-scaled-double
+  (fn (_ x scale)
+    (let ((product (* x (Float from scale))))
+      (if (not (sql-double-finite? product)) ()
+        (let ((n (sql-double-integer product)))
+          (if (%sql-fits? (lit bigint) n) n ()))))))
+
+(def %sql-timestamp-of-seconds
+  (fn (_ x)
+    (let ((micros (%sql-scaled-double x sql-micros-second)))
+      (if (and (not (null? micros)) (%sql-timestamp-held? micros)) micros
+        (error "Conversion Error: Epoch seconds out of range for TIMESTAMP WITH TIME ZONE")))))
+
+; The digits after the point a double has in an error
+(def %sql-shown-places 6)
+
+; A double as an error shows it
+(def %sql-double-shown
+  (fn (_ x)
+    (if (sql-double-finite? x)
+      (sql-decimal-text (sql-double-scaled x %sql-shown-places) 38 %sql-shown-places)
+      (sql-value-text (pair (lit double) x)))))
+
+; The time of day HOUR, MINUTE and the double SECONDS name: to the end of
+; the day, and to the end of a minute
+(def %sql-clock-made
+  (fn (_ hour minute seconds)
+    (let ((zero (Float from 0)))
+      (unless (and (>= minute 0) (<= minute 59) (>= hour 0)
+                   (>= seconds zero) (<= seconds (Float from 60))
+                   (or (<= hour 23) (and (= hour 24) (= minute 0) (= seconds zero))))
+        (error (Str8 str "Conversion Error: Time out of range: " hour ":" minute ":"
+                         (%sql-double-shown seconds))))
+      (let ((whole (Float floor seconds)))
+        (+ (* hour sql-micros-hour) (* minute sql-micros-minute)
+           (* (sql-double-integer whole) sql-micros-second)
+           (%sql-scaled-double (- seconds whole) sql-micros-second))))))
+
+; The day three numbers name, or the error that there is none
+(def %sql-day-made
+  (fn (_ year month day)
+    (let ((days (sql-days year month day)))
+      (when (null? days)
+        (error (Str8 str "Conversion Error: Date out of range: " year "-" month "-" day)))
+      days)))
+
+; ARGS are integers, the last a number of seconds, or NAME has no such form
+(def %sql-clock-args
+  (fn (_ name all args)
+    (unless (and (List all? %sql-bigint-like? (List take (- (List length args) 1) args))
+                 (%sql-double-like? (List last args)))
+      (%sql-no-match name all))))
+
+; The time of ARGS: an hour, a minute and seconds
+(def %sql-clock-from
+  (fn (_ args)
+    (%sql-clock-made (sql-cast (first args) (lit bigint)) (sql-cast (List second args) (lit bigint))
+                     (sql-cast (List third args) (lit double)))))
+
+; The moment of six ARGS, a year to seconds, on a clock with no zone
+(def %sql-moment-from
+  (fn (_ args)
+    (let ((ns (List map (fn (_ a) (sql-cast a (lit bigint))) (List take 3 args))))
+      (+ (* (%sql-day-made (first ns) (List second ns) (List third ns)) sql-micros-day)
+         (%sql-clock-from (List drop 3 args))))))
+
+; The interval functions of whole numbers: the function's name, which of an
+; interval's months, days and microseconds it counts, and how many of them
+; one is
+(def %sql-interval-makers
+  (list (list "to_millennia" 0 12000) (list "to_centuries" 0 1200)
+        (list "to_decades" 0 120) (list "to_years" 0 12) (list "to_quarters" 0 3)
+        (list "to_months" 0 1) (list "to_weeks" 1 7) (list "to_days" 1 1)
+        (list "to_hours" 2 sql-micros-hour) (list "to_minutes" 2 sql-micros-minute)
+        (list "to_microseconds" 2 1)))
+
+; The error that TEXT of the units the function NAME counts are too many
+(def %sql-interval-range
+  (fn (_ name text)
+    (error (Str8 str "Out of Range Error: Interval value " text " "
+                     (Str8 sub 3 (- (Str8 length name) 3) name) " out of range"))))
+
+; The interval the function NAME makes of its one whole number.  Months and
+; days are counted in an INTEGER and microseconds in a BIGINT.
+(def %sql-interval-made
+  (fn (_ name args)
+    (let ((row (List find (fn (_ r) (str=? (first r) name)) %sql-interval-makers)))
+      (let ((place (List second row)) (size (List third row)))
+        (%sql-made-of-one name args
+          (fn (_ v)
+            (and (%sql-bigint-like? v) (or (= place 2) (not (eq? (first v) (lit varchar))))))
+          (lit bigint) (lit interval)
+          (fn (_ n)
+            (let ((count (* n size)))
+              (match
+                ((%sql-fits? (if (= place 2) (lit bigint) (lit integer)) count)
+                  (List map (fn (_ i) (if (= i place) count 0)) (list 0 1 2)))
+                ((= size 1)
+                  (error (Str8 str "Invalid Input Error: Type INT64 with value " n
+                                   " can't be cast because the value is out of range for the destination type INT32")))
+                (#t (%sql-interval-range name n))))))))))
+
+; The interval the function NAME makes of a number of units, each MICROS
+; microseconds
+(def %sql-interval-of-double
+  (fn (_ name args micros)
+    (%sql-made-of-one name args %sql-double-like? (lit double) (lit interval)
+      (fn (_ x)
+        (let ((count (%sql-scaled-double x micros)))
+          (if (null? count) (%sql-interval-range name (%sql-double-shown x))
+            (list 0 0 count)))))))
 
 (def %sql-two (fn (_ n) (Str8 pad-left 2 #\0 (Str8 str n))))
 
@@ -2127,14 +2403,106 @@
     (method hour (self args node) (%sql-part "hour" args))
     (method minute (self args node) (%sql-part "minute" args))
     (method second (self args node) (%sql-part "second" args))
-    (method dayofweek (self args node) (%sql-part "dayofweek" args))
-    (method dayofyear (self args node) (%sql-part "dayofyear" args))
     (method quarter (self args node) (%sql-part "quarter" args))
+    (method decade (self args node) (%sql-part "decade" args))
+    (method century (self args node) (%sql-part "century" args))
+    (method millennium (self args node) (%sql-part "millennium" args))
+    (method era (self args node) (%sql-part "era" args))
+    (method dayofweek (self args node) (%sql-part "dayofweek" args))
+    (method weekday (self args node) (%sql-part "weekday" args))
+    (method isodow (self args node) (%sql-part "isodow" args))
+    (method dayofmonth (self args node) (%sql-part "dayofmonth" args))
+    (method dayofyear (self args node) (%sql-part "dayofyear" args))
+    (method week (self args node) (%sql-part "week" args))
+    (method weekofyear (self args node) (%sql-part "weekofyear" args))
+    (method isoyear (self args node) (%sql-part "isoyear" args))
+    (method yearweek (self args node) (%sql-part "yearweek" args))
+    (method millisecond (self args node) (%sql-part "millisecond" args))
+    (method microsecond (self args node) (%sql-part "microsecond" args))
+    (method epoch (self args node) (%sql-part "epoch" args))
+    (method julian (self args node) (%sql-part "julian" args))
+    (method timezone_hour (self args node) (%sql-part "timezone_hour" args))
+    (method timezone_minute (self args node) (%sql-part "timezone_minute" args))
+    ; The seconds and what is past them, in thousand-millionths
+    (method nanosecond (self args node)
+      (%sql-arity "nanosecond" args (list 1))
+      (let ((micros (%sql-part-of "microsecond" (first args)
+                      (fn (_ part) (%sql-no-match "nanosecond" args)))))
+        (pair (lit bigint) (if (%sql-null? micros) () (* (rest micros) 1000)))))
+    ; A value's microseconds since 1970, or an interval's, in other units;
+    ; epoch_ms of an integer is the timestamp that many milliseconds in.  A
+    ; moment goes to the nearest millisecond, a half away from zero; a time
+    ; and an interval leave out what is past the last whole one.
+    (method epoch_ms (self args node)
+      (%sql-arity "epoch_ms" args (list 1))
+      (if (%sql-temporal? (first (first args)))
+        (%sql-epoch-in "epoch_ms" args
+          (if (%sql-moment-type? (first (first args)))
+            (fn (_ micros) (sql-rescale micros 3 0))
+            (fn (_ micros) (Num quotient micros 1000))))
+        (%sql-made-of-one "epoch_ms" args %sql-bigint-like? (lit bigint) (lit timestamp)
+                          %sql-timestamp-of-millis)))
+    (method epoch_us (self args node) (%sql-epoch-in "epoch_us" args (fn (_ micros) micros)))
+    (method epoch_ns (self args node) (%sql-epoch-in "epoch_ns" args %sql-nanos))
+    (method to_timestamp (self args node)
+      (%sql-made-of-one "to_timestamp" args %sql-double-like? (lit double) (lit timestamptz)
+                        %sql-timestamp-of-seconds))
+    (method make_time (self args node)
+      (%sql-arity "make_time" args (list 3))
+      (%sql-clock-args "make_time" args args)
+      (pair (lit time) (if (%sql-any-null? args) () (%sql-clock-from args))))
+    ; A moment of its microseconds since 1970, or of a year, a month, a day,
+    ; an hour, a minute and seconds
+    (method make_timestamp (self args node)
+      (if (= (List length args) 1)
+        (%sql-made-of-one "make_timestamp" args %sql-bigint-like? (lit bigint) (lit timestamp)
+                          %sql-timestamp-of-micros)
+        (do (%sql-arity "make_timestamp" args (list 6))
+            (%sql-clock-args "make_timestamp" args args)
+            (pair (lit timestamp) (if (%sql-any-null? args) () (%sql-moment-from args))))))
+    (method make_timestamp_ms (self args node)
+      (%sql-made-of-one "make_timestamp_ms" args %sql-bigint-like? (lit bigint) (lit timestamp)
+                        %sql-timestamp-of-millis))
+    ; The same with a zone: on the session's clock, or on that of the zone a
+    ; seventh argument names
+    (method make_timestamptz (self args node)
+      (if (= (List length args) 1)
+        (%sql-made-of-one "make_timestamptz" args %sql-bigint-like? (lit bigint) (lit timestamptz)
+                          %sql-timestamp-of-micros)
+        (do (%sql-arity "make_timestamptz" args (list 6 7))
+            (%sql-clock-args "make_timestamptz" args (List take 6 args))
+            (%sql-texts "make_timestamptz" (List drop 6 args))
+            (pair (lit timestamptz)
+              (if (%sql-any-null? args) ()
+                (%sql-zone-global (%sql-moment-from (List take 6 args))
+                  (if (= (List length args) 6) (sql-zone-session)
+                    (%sql-zone-named (rest (List last args)) "Not implemented"))))))))
+    (method to_millennia (self args node) (%sql-interval-made "to_millennia" args))
+    (method to_centuries (self args node) (%sql-interval-made "to_centuries" args))
+    (method to_decades (self args node) (%sql-interval-made "to_decades" args))
+    (method to_years (self args node) (%sql-interval-made "to_years" args))
+    (method to_quarters (self args node) (%sql-interval-made "to_quarters" args))
+    (method to_months (self args node) (%sql-interval-made "to_months" args))
+    (method to_weeks (self args node) (%sql-interval-made "to_weeks" args))
+    (method to_days (self args node) (%sql-interval-made "to_days" args))
+    (method to_hours (self args node) (%sql-interval-made "to_hours" args))
+    (method to_minutes (self args node) (%sql-interval-made "to_minutes" args))
+    (method to_microseconds (self args node) (%sql-interval-made "to_microseconds" args))
+    (method to_seconds (self args node)
+      (%sql-interval-of-double "to_seconds" args sql-micros-second))
+    (method to_milliseconds (self args node) (%sql-interval-of-double "to_milliseconds" args 1000))
     (method date_part (self args node)
       (%sql-arity "date_part" args (list 2))
       (%sql-texts "date_part" (list (first args)))
-      (if (%sql-null? (first args)) (pair (lit bigint) ())
-        (%sql-part (rest (first args)) (rest args))))
+      (let ((v (List second args)))
+        (if (%sql-null? (first args)) (pair (lit bigint) ())
+          (%sql-part-of (rest (first args)) v
+            (fn (_ part)
+              (if (%sql-temporal? (first v))
+                (error (Str8 append "Not implemented Error: \"" (sql-lower (%sql-type-name (first v)))
+                                    "\" units \"" (rest (first args)) "\" not recognized"))
+                (%sql-no-match "date_part" args)))))))
+    (method datepart (self args node) (SqlFunction date_part args node))
     ; The start of the unit a moment is in: a timestamp, whatever was given
     (method date_trunc (self args node)
       (%sql-arity "date_trunc" args (list 2))
@@ -2175,18 +2543,17 @@
           (let ((civil (%sql-civil-of (first args))))
             (sql-days (first civil) (List second civil)
                       (sql-month-days (first civil) (List second civil)))))))
+    ; The date of a year, a month and a day, or of its days since 1970
     (method make_date (self args node)
-      (%sql-arity "make_date" args (list 3))
+      (%sql-arity "make_date" args (list 1 3))
       (unless (List all? (fn (_ a) (or (%sql-int? (first a)) (%sql-null-type? (first a)))) args)
         (%sql-no-match "make_date" args))
       (pair (lit date)
-        (if (%sql-any-null? args) ()
-          (let ((days (sql-days (rest (first args)) (rest (List second args))
-                                (rest (List third args)))))
-            (if (null? days)
-              (error (Str8 str "Conversion Error: Date out of range: " (rest (first args)) "-"
-                               (rest (List second args)) "-" (rest (List third args))))
-              days)))))
+        (match
+          ((%sql-any-null? args) ())
+          ((null? (rest args)) (sql-cast (first args) (lit integer)))
+          (#t (%sql-day-made (rest (first args)) (rest (List second args))
+                             (rest (List third args)))))))
     (method strftime (self args node)
       (%sql-arity "strftime" args (list 2))
       (%sql-moments "strftime" args (list (first args)))
@@ -2205,17 +2572,19 @@
             (sql-floor-div (%sql-zone-local (* (Sys now) sql-micros-second) (sql-zone-session))
                            sql-micros-day)))
     ; A timestamp as the moment a zone's clock shows it, and a moment as
-    ; the timestamp a zone's clock shows: AT TIME ZONE is this function
+    ; the timestamp a zone's clock shows: AT TIME ZONE is this function.
+    ; Of one argument, how far its clock is ahead
     (method timezone (self args node)
-      (%sql-arity "timezone" args (list 2))
-      (%sql-texts "timezone" (list (first args)))
-      (%sql-moments "timezone" args (rest args))
-      (let ((v (List second args)))
-        (pair (if (%sql-zoned? (first v)) (lit timestamp) (lit timestamptz))
-          (if (%sql-any-null? args) ()
-            (let ((zone (%sql-zone-named (rest (first args)) "Not implemented")))
-              (if (%sql-zoned? (first v)) (%sql-zone-local (rest v) zone)
-                (%sql-zone-global (%sql-moment v) zone)))))))
+      (if (= (List length args) 1) (%sql-part "timezone" args)
+        (do (%sql-arity "timezone" args (list 2))
+            (%sql-texts "timezone" (list (first args)))
+            (%sql-moments "timezone" args (rest args))
+            (let ((v (List second args)))
+              (pair (if (%sql-zoned? (first v)) (lit timestamp) (lit timestamptz))
+                (if (%sql-any-null? args) ()
+                  (let ((zone (%sql-zone-named (rest (first args)) "Not implemented")))
+                    (if (%sql-zoned? (first v)) (%sql-zone-local (rest v) zone)
+                      (%sql-zone-global (%sql-moment v) zone)))))))))
     (method current_setting (self args node)
       (%sql-arity "current_setting" args (list 1))
       (%sql-texts "current_setting" args)
@@ -3056,6 +3425,9 @@
         (pair "year" "\"year\"") (pair "month" "\"month\"") (pair "day" "\"day\"")
         (pair "hour" "\"hour\"") (pair "minute" "\"minute\"")
         (pair "second" "\"second\"") (pair "quarter" "\"quarter\"")
+        (pair "week" "\"week\"") (pair "decade" "\"decade\"")
+        (pair "century" "\"century\"") (pair "millennium" "\"millennium\"")
+        (pair "millisecond" "\"millisecond\"") (pair "microsecond" "\"microsecond\"")
         (pair "range" "\"range\"") (pair "filter" "\"filter\"")
         (pair "row" "\"row\"")))
 
