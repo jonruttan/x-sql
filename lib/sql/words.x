@@ -200,7 +200,14 @@
         "xmlconcat" "xmlelement" "xmlexists" "xmlforest" "xmlnamespaces" "xmlparse"
         "xmlpi" "xmlroot" "xmlserialize" "xmltable" "year" "years" "yes" "zone"))
 
-(def sql-aggregates (list "count" "sum" "min" "max" "avg" "list" "array_agg"))
+(def sql-aggregates
+  (list "count" "sum" "min" "max" "avg" "list" "array_agg"
+        "first" "last" "any_value" "arbitrary" "string_agg" "group_concat"
+        "listagg" "median" "quantile" "quantile_cont" "quantile_disc" "mode"
+        "arg_max" "argmax" "max_by" "arg_min" "argmin" "min_by" "stddev"
+        "stddev_samp" "stddev_pop" "variance" "var_samp" "var_pop" "sem" "corr"
+        "covar_pop" "covar_samp" "bool_and" "bool_or" "count_if" "countif"
+        "product" "mean"))
 
 (provide sql/words
   sql-lower sql-upper sql-same-name? sql-reserved sql-words sql-constants sql-ops sql-binary-ops sql-type-words

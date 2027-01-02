@@ -854,7 +854,8 @@
       (%sql-expr ts))))
 
 ; A call's arguments, TS after its opening parenthesis: none, a star, or
-; expressions, after DISTINCT or not
+; expressions, after DISTINCT or not and before an ORDER BY or not, whose
+; terms are the form (order TERMS) after them
 (def %sql-call
   (fn (_ name ts)
     (match
@@ -865,10 +866,16 @@
       (#t
         (let ((distinct (%sql-kw? ts "DISTINCT")))
           (let ((args (%sql-list %sql-argument (if distinct (rest ts) ts))))
-            (if (%sql-op? (rest args) ")")
-              (pair (list (lit call) name (first args) distinct)
-                    (rest (rest args)))
-              (%sql-near (rest args)))))))))
+            (let ((order (%sql-clause (list "ORDER" "BY") %sql-order (rest args))))
+              (if (%sql-op? (rest order) ")")
+                (pair (pair (lit call)
+                        (pair name
+                          (pair (first args)
+                            (pair distinct
+                              (if (null? (first order)) ()
+                                (list (list (lit order) (first order))))))))
+                      (rest (rest order)))
+                (%sql-near (rest order))))))))))
 
 ; A call read at PARSED, made the unnest node when it is one of unnest
 (def %sql-unnest-call

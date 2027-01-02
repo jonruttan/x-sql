@@ -906,6 +906,23 @@
       (if (or (%sql-null? a) (%sql-null? b)) ()
         (test (%sql-order a b))))))
 
+; -1, 0 or 1: how two values stand under one term.  A NULL is last unless
+; the term says NULLS FIRST, whichever way the term sorts.
+(def sql-key-order
+  (fn (_ a b term)
+    (let ((nulls-first (eq? (List third term) (lit first))))
+      (match
+        ((and (%sql-null? a) (%sql-null? b)) 0)
+        ((%sql-null? a) (if nulls-first -1 1))
+        ((%sql-null? b) (if nulls-first 1 -1))
+        (#t (let ((c (%sql-order a b))) (if (List second term) (- 0 c) c)))))))
+
+(def sql-keys-order
+  (fn (self xs ys terms)
+    (if (null? terms) 0
+      (let ((c (sql-key-order (first xs) (first ys) (first terms))))
+        (if (= c 0) (self (rest xs) (rest ys) (rest terms)) c)))))
+
 ; --- truth -------------------------------------------------------------------
 
 ; #t, #f, or nil for NULL
@@ -3190,6 +3207,266 @@
           (error (Str8 str "Out of Range Error: Overflow in sum of "
                            (%sql-type-name t))))))))
 
+; ITEMS folded by F from ACC, a sweep asked for as sql-swept-each asks
+(def %sql-swept-fold
+  (fn (_ f acc items)
+    (let ((go (fn (self acc left n)
+                (if (null? left) acc
+                  (do (when (= (Num remainder n %sql-sweep-every) 0) (Heap collect))
+                      (self (f acc (first left)) (rest left) (+ n 1)))))))
+      (go acc items 1))))
+
+; The aggregate NODE has no form for ARGS, one value of each argument
+(def %sql-no-aggregate
+  (fn (_ node args) (%sql-no-match (sql-lower (List second node)) args)))
+
+; One value of each argument of NODE, for its type: in the group's first
+; row, or in a row of NULLs when the group is empty.  How many there are is
+; one of COUNTS.
+(def %sql-sample
+  (fn (_ node scope counts)
+    (let ((args (List third node)) (members (first (List third scope))))
+      (when (List any? (fn (_ a) (eq? (first a) (lit star))) args) (%sql-no-aggregate node ()))
+      (let ((values (let ((row (if (null? members) (%sql-plain scope) (first members))))
+                      (List map (fn (_ a) (sql-eval a row)) args))))
+        (unless (List includes? (List length args) counts) (%sql-no-aggregate node values))
+        values))))
+
+; The type of the one argument of NODE
+(def %sql-one-type
+  (fn (_ node scope) (first (first (%sql-sample node scope (list 1))))))
+
+; The value of the argument E of NODE, which DuckDB calls NAME and which is
+; the same for every row
+(def %sql-constant
+  (fn (_ node name e)
+    (guard (_ (error (Str8 append "Binder Error: The \"" name "\" argument in function \""
+                                  (sql-lower (List second node))
+                                  "\" must be a constant expression")))
+      (sql-eval e ()))))
+
+; The values of the one argument of NODE as doubles
+(def %sql-doubles
+  (fn (_ node scope)
+    (let ((args (%sql-sample node scope (list 1))))
+      (unless (%sql-numeric-or-null? (first (first args))) (%sql-no-aggregate node args))
+      (sql-swept-map %sql-as-double (%sql-values node scope)))))
+
+; The values of the one argument of NODE, which is a truth
+(def %sql-truths
+  (fn (_ node scope)
+    (let ((args (%sql-sample node scope (list 1))))
+      (unless (or (eq? (first (first args)) (lit boolean)) (%sql-null-type? (first (first args))))
+        (%sql-no-aggregate node args))
+      (%sql-values node scope))))
+
+; The values of the first two arguments of NODE in each row where neither
+; is NULL, as lists of two, each once under DISTINCT
+(def %sql-couples
+  (fn (_ node scope)
+    (let ((a (first (List third node))) (b (List second (List third node))))
+      (let ((couples (List reject (fn (_ couple) (List any? %sql-null? couple))
+                       (sql-swept-map (fn (_ member) (list (sql-eval a member) (sql-eval b member)))
+                                      (first (List third scope))))))
+        (if (List ref 3 node) (%sql-once couples ()) couples)))))
+
+; How many values the argument COUNT of NODE asks for, which an error calls
+; by the name KIND
+(def %sql-most
+  (fn (_ node args count kind)
+    (unless (or (%sql-int? (first count)) (%sql-null-type? (first count)))
+      (%sql-no-aggregate node args))
+    (when (%sql-null? count)
+      (error (Str8 append "Invalid Input Error: Invalid input for " kind ": n value cannot be NULL")))
+    (when (< (rest count) 1)
+      (error (Str8 append "Invalid Input Error: Invalid input for " kind ": n value must be > 0")))
+    (rest count)))
+
+; min and max: the value PICK takes, or a list of as many as a second
+; argument says
+(def %sql-extremes
+  (fn (_ node scope pick)
+    (let ((args (%sql-sample node scope (list 1 2))))
+      (if (null? (rest args)) (%sql-extreme node scope pick)
+        (let ((values (%sql-values node scope)))
+          (pair (list (lit list) (first (first args)))
+            (if (null? values) ()
+              (list (List map rest
+                      (List take (%sql-most node args (List second args) "MIN/MAX")
+                        (List sort (fn (_ a b) (pick (%sql-order a b))) values)))))))))))
+
+; arg_min and arg_max: the first argument where PICK takes the second, or a
+; list of as many as a third argument says
+(def %sql-by-extreme
+  (fn (_ node scope pick)
+    (let ((args (%sql-sample node scope (list 2 3))) (couples (%sql-couples node scope)))
+      (let ((t (first (first args)))
+            (before? (fn (_ a b) (pick (%sql-order (List second a) (List second b))))))
+        (match
+          ((and (null? (rest (rest args))) (null? couples)) (pair t ()))
+          ((null? (rest (rest args)))
+            (first (%sql-swept-fold (fn (_ best c) (if (before? c best) c best))
+                                    (first couples) (rest couples))))
+          ((null? couples) (pair (list (lit list) t) ()))
+          (#t
+            (pair (list (lit list) t)
+              (list (List map (fn (_ c) (rest (first c)))
+                      (List take (%sql-most node args (List third args) "arg_min/arg_max")
+                        (List sort before? couples)))))))))))
+
+; The first of VALUES that there are most of.  Two are the same when they
+; are shown as the same text.
+(def %sql-most-common
+  (fn (_ values)
+    (let ((counts (Dict make)))
+      (sql-swept-each
+        (fn (_ v)
+          (let ((key (sql-value-text v)))
+            (counts set! key (if (counts has? key) (+ (counts get key) 1) 1))))
+        values)
+      (let ((count-of (fn (_ v) (counts get (sql-value-text v)))))
+        (first
+          (%sql-swept-fold
+            (fn (_ best v) (let ((n (count-of v))) (if (> n (rest best)) (pair v n) best)))
+            (pair (first values) (count-of (first values))) (rest values)))))))
+
+; --- the spread of numbers -----------------------------------------------------
+;
+; The mean and the sum of the squared distances from it are kept as the
+; values come, each value moving both, so that no large sum is taken from
+; another.  The order of the steps is DuckDB's, and so are the last digits.
+
+; FINISH of how many numbers the group of NODE has and the sum of their
+; squared distances from their mean; NULL for no number
+(def %sql-spread
+  (fn (_ node scope finish)
+    (let ((values (%sql-doubles node scope)) (zero (Float from 0)))
+      (let ((end (%sql-swept-fold
+                   (fn (_ acc x)
+                     (let ((n (+ (first acc) 1)) (away (- x (List second acc))))
+                       (let ((mean (+ (List second acc) (/ away (Float from n)))))
+                         (list n mean (+ (List third acc) (* away (- x mean)))))))
+                   (list 0 zero zero) values)))
+        (pair (lit double)
+          (if (null? values) () (finish (first end) (List third end))))))))
+
+; FINISH of how many rows the group of NODE has with both numbers, the sum
+; of the products of their distances from their means, and the sums of the
+; second's squared distances and of the first's; NULL for no such row
+(def %sql-together
+  (fn (_ node scope finish)
+    (let ((args (%sql-sample node scope (list 2))) (zero (Float from 0)))
+      (unless (List all? (fn (_ a) (%sql-numeric-or-null? (first a))) args)
+        (%sql-no-aggregate node args))
+      (let ((couples (%sql-couples node scope)))
+        (let ((end (%sql-swept-fold
+                     (fn (_ acc couple)
+                       (let ((n (+ (first acc) 1))
+                             (x (%sql-as-double (List second couple)))
+                             (y (%sql-as-double (first couple))))
+                         (let ((dx (- x (List second acc))) (dy (- y (List third acc))))
+                           (let ((mx (+ (List second acc) (/ dx (Float from n))))
+                                 (my (+ (List third acc) (/ dy (Float from n)))))
+                             (list n mx my
+                                   (+ (List ref 3 acc) (* dx (- y my)))
+                                   (+ (List ref 4 acc) (* dx (- x mx)))
+                                   (+ (List ref 5 acc) (* dy (- y my))))))))
+                     (list 0 zero zero zero zero zero) couples)))
+          (pair (lit double)
+            (if (null? couples) ()
+              (finish (first end) (List ref 3 end) (List ref 4 end) (List ref 5 end)))))))))
+
+; --- quantiles -----------------------------------------------------------------
+
+; A value of the type T can be between two others
+(def %sql-continuous?
+  (fn (_ t)
+    (or (%sql-numeric-or-null? t) (%sql-moment-type? t) (eq? t (lit time)))))
+
+; The type of what is between two values of the type T
+(def %sql-between-type
+  (fn (_ t)
+    (match
+      ((or (%sql-int? t) (%sql-null-type? t)) (lit double))
+      ((eq? t (lit date)) (lit timestamp))
+      (#t t))))
+
+; X, a double, with its fraction dropped
+(def %sql-truncated
+  (fn (_ x)
+    (let ((n (sql-double-integer x)))
+      (let ((near (Float from n)))
+        (match
+          ((and (> n 0) (> near x)) (- n 1))
+          ((and (< n 0) (< near x)) (+ n 1))
+          (#t n))))))
+
+; What is between A and B, values of the type T, a PART of the way from one
+; to the other.  What is held as whole numbers loses its fraction.
+(def %sql-value-between
+  (fn (_ t a b part)
+    (let ((mix (fn (_ x y) (+ (* x (- (Float from 1) part)) (* y part)))))
+      (let ((whole (fn (_ x y) (%sql-truncated (mix (Float from x) (Float from y))))))
+        (match
+          ((%sql-float? t)
+            (sql-cast (pair (lit double) (mix (%sql-as-double a) (%sql-as-double b))) t))
+          ((eq? t (lit interval))
+            (sql-micros-interval
+              (whole (sql-interval-micros (rest a)) (sql-interval-micros (rest b)))))
+          (#t (whole (sql-cast a t) (sql-cast b t))))))))
+
+; The x value at the quantile Q, a double from 0 to 1, of N VALUES in order,
+; as the type T: between two of them when BETWEEN? and it falls there, else
+; one of them
+(def %sql-quantile-at
+  (fn (_ values n q t between?)
+    (if between?
+      (let ((at (* (Float from (- n 1)) q)))
+        (let ((low (%sql-truncated at)))
+          (let ((part (- at (Float from low))) (from (List drop low values)))
+            (if (or (= part (Float from 0)) (null? (rest from))) (sql-cast (first from) t)
+              (%sql-value-between t (first from) (List second from) part)))))
+      (let ((after (%sql-truncated (- (Float from n) (* (Float from n) q)))))
+        (rest (List ref (- (%sql-max 1 (- n after)) 1) values))))))
+
+; The quantiles the second argument of NODE asks for: a number, or a list
+; of them
+(def %sql-quantile-asked
+  (fn (_ node args)
+    (let ((asked (%sql-constant node "quantile" (List second (List third node)))))
+      (let ((t (if (%sql-list? (first asked)) (List second (first asked)) (first asked))))
+        (unless (%sql-numeric-or-null? t) (%sql-no-aggregate node args))
+        (when (%sql-null? asked)
+          (error (Str8 append "Binder Error: The \"quantile\" argument in function \""
+                              (sql-lower (List second node)) "\" must not be NULL")))
+        (List for-each
+          (fn (_ q)
+            (when (%sql-null? q) (error "Binder Error: QUANTILE parameter cannot be NULL"))
+            (let ((x (%sql-as-double q)))
+              (unless (and (>= x (Float from -1)) (<= x (Float from 1)))
+                (error "Binder Error: QUANTILE can only take parameters in the range [-1, 1]"))))
+          (if (%sql-list? (first asked)) (%sql-elements asked) (list asked)))
+        asked))))
+
+; The quantiles ASKED of the values of NODE's first argument.  One below
+; zero is counted from the greatest.
+(def %sql-quantiles
+  (fn (_ node scope asked between?)
+    (let ((own (%sql-arg-type node scope)) (values (%sql-values node scope)))
+      (let ((t (if between? (%sql-between-type own) own))
+            (up (List sort (fn (_ a b) (< (%sql-order a b) 0)) values))
+            (n (List length values)))
+        (let ((at (fn (_ q)
+                    (let ((x (%sql-as-double q)))
+                      (if (< x (Float from 0))
+                        (%sql-quantile-at (List reverse up) n (- (Float from 0) x) t between?)
+                        (%sql-quantile-at up n x t between?))))))
+          (match
+            ((%sql-list? (first asked))
+              (pair (list (lit list) t)
+                (if (null? values) () (list (List map at (%sql-elements asked))))))
+            (#t (pair t (if (null? values) () (at asked))))))))))
+
 (def-class SqlAggregate ()
   (static
     (method count (self node scope)
@@ -3238,35 +3515,157 @@
           (if (null? values) ()
             (list (List map rest (if (List ref 3 node) (%sql-once values ()) values)))))))
     (method array_agg (self node scope) (SqlAggregate list node scope))
-    (method min (self node scope)
-      (%sql-one-argument node)
-      (%sql-extreme node scope (fn (_ c) (< c 0))))
-    (method max (self node scope)
-      (%sql-one-argument node)
-      (%sql-extreme node scope (fn (_ c) (> c 0))))))
+    (method min (self node scope) (%sql-extremes node scope (fn (_ c) (< c 0))))
+    (method max (self node scope) (%sql-extremes node scope (fn (_ c) (> c 0))))
+    (method mean (self node scope) (SqlAggregate avg node scope))
+    ; The value of the group's first row, and of its last, a NULL counting
+    (method first (self node scope)
+      (let ((t (%sql-one-type node scope)) (members (first (List third scope))))
+        (if (null? members) (pair t ())
+          (sql-eval (first (List third node)) (first members)))))
+    (method last (self node scope)
+      (let ((t (%sql-one-type node scope)) (members (first (List third scope))))
+        (if (null? members) (pair t ())
+          (sql-eval (first (List third node)) (List last members)))))
+    ; The first value that is not NULL
+    (method any_value (self node scope)
+      (let ((t (%sql-one-type node scope)) (arg (first (List third node))))
+        (let ((member (List find (fn (_ m) (not (%sql-null? (sql-eval arg m))))
+                                 (first (List third scope)))))
+          (if (null? member) (pair t ()) (sql-eval arg member)))))
+    (method arbitrary (self node scope) (SqlAggregate any_value node scope))
+    ; The values as texts with a text between them, a comma when none is
+    ; given
+    (method string_agg (self node scope)
+      (let ((args (%sql-sample node scope (list 1 2))))
+        (let ((between (if (null? (rest args)) (pair (lit varchar) ",")
+                         (%sql-constant node "arg" (List second (List third node))))))
+          (unless (or (%sql-text-type? (first between)) (%sql-null-type? (first between)))
+            (%sql-no-aggregate node args))
+          (let ((values (%sql-values node scope)))
+            (pair (lit varchar)
+              (if (or (null? values) (%sql-null? between)) ()
+                (Str8 join (rest between) (sql-swept-map sql-value-text values))))))))
+    (method group_concat (self node scope) (SqlAggregate string_agg node scope))
+    (method listagg (self node scope) (SqlAggregate string_agg node scope))
+    ; The value in the middle, or between the two in the middle where a
+    ; value of the type can be between two
+    (method median (self node scope)
+      (let ((t (%sql-one-type node scope)))
+        (%sql-quantiles node scope (pair (lit double) (/ (Float from 1) (Float from 2)))
+          (or (eq? t (lit interval)) (%sql-continuous? t)))))
+    (method quantile_cont (self node scope)
+      (let ((args (%sql-sample node scope (list 2))))
+        (unless (%sql-continuous? (first (first args))) (%sql-no-aggregate node args))
+        (%sql-quantiles node scope (%sql-quantile-asked node args) #t)))
+    (method quantile_disc (self node scope)
+      (let ((args (%sql-sample node scope (list 2))))
+        (%sql-quantiles node scope (%sql-quantile-asked node args) #f)))
+    (method quantile (self node scope) (SqlAggregate quantile_disc node scope))
+    ; The value there are most of, the one that comes first when several are
+    ; as many
+    (method mode (self node scope)
+      (let ((t (%sql-one-type node scope)) (values (%sql-values node scope)))
+        (if (null? values) (pair t ()) (%sql-most-common values))))
+    ; The first argument in the row where the second is the greatest or the
+    ; least, or a list of them for so many rows
+    (method arg_max (self node scope) (%sql-by-extreme node scope (fn (_ c) (> c 0))))
+    (method argmax (self node scope) (SqlAggregate arg_max node scope))
+    (method max_by (self node scope) (SqlAggregate arg_max node scope))
+    (method arg_min (self node scope) (%sql-by-extreme node scope (fn (_ c) (< c 0))))
+    (method argmin (self node scope) (SqlAggregate arg_min node scope))
+    (method min_by (self node scope) (SqlAggregate arg_min node scope))
+    ; The spread of numbers: of a sample, divided by one less than there
+    ; are, and of a population, divided by how many there are
+    (method var_samp (self node scope)
+      (%sql-spread node scope
+        (fn (_ n squares) (if (= n 1) () (/ squares (Float from (- n 1)))))))
+    (method variance (self node scope) (SqlAggregate var_samp node scope))
+    (method var_pop (self node scope)
+      (%sql-spread node scope (fn (_ n squares) (/ squares (Float from n)))))
+    (method stddev_samp (self node scope)
+      (%sql-spread node scope
+        (fn (_ n squares) (if (= n 1) () (Float sqrt (/ squares (Float from (- n 1))))))))
+    (method stddev (self node scope) (SqlAggregate stddev_samp node scope))
+    (method stddev_pop (self node scope)
+      (%sql-spread node scope (fn (_ n squares) (Float sqrt (/ squares (Float from n))))))
+    ; The standard error of the mean
+    (method sem (self node scope)
+      (%sql-spread node scope
+        (fn (_ n squares) (/ (Float sqrt (/ squares (Float from n))) (Float sqrt (Float from n))))))
+    ; How two numbers of a row go together
+    (method covar_pop (self node scope)
+      (%sql-together node scope (fn (_ n product xs ys) (/ product (Float from n)))))
+    (method covar_samp (self node scope)
+      (%sql-together node scope
+        (fn (_ n product xs ys) (if (= n 1) () (/ product (Float from (- n 1)))))))
+    ; Not a number when either never changes
+    (method corr (self node scope)
+      (%sql-together node scope
+        (fn (_ n product xs ys)
+          (let ((count (Float from n)))
+            (/ (/ product count)
+               (* (Float sqrt (/ xs count)) (Float sqrt (/ ys count))))))))
+    (method bool_and (self node scope)
+      (let ((truths (%sql-truths node scope)))
+        (pair (lit boolean) (if (null? truths) () (List all? rest truths)))))
+    (method bool_or (self node scope)
+      (let ((truths (%sql-truths node scope)))
+        (pair (lit boolean) (if (null? truths) () (List any? rest truths)))))
+    (method count_if (self node scope)
+      (let ((truths (%sql-truths node scope)))
+        (pair (lit hugeint) (if (null? truths) () (List length (List filter rest truths))))))
+    (method countif (self node scope) (SqlAggregate count_if node scope))
+    (method product (self node scope)
+      (let ((values (%sql-doubles node scope)))
+        (pair (lit double)
+          (if (null? values) ()
+            (%sql-swept-fold (fn (_ acc x) (* acc x)) (Float from 1) values)))))))
 
 ; The test of the FILTER the call NODE has, or nil
-(def sql-call-filter
-  (fn (_ node)
-    (let ((form (List drop 4 node)))
-      (if (or (null? form) (not (pair? (first form)))
-              (not (eq? (first (first form)) (lit filter))))
-        ()
-        (List second (first form))))))
+(def sql-call-filter (fn (_ node) (%sql-call-form node (lit filter))))
+
+; The terms of the ORDER BY among the arguments of the call NODE, or nil
+(def sql-call-order (fn (_ node) (%sql-call-form node (lit order))))
+
+; What the form NAME of the call NODE holds, or nil when it has none
+(def %sql-call-form
+  (fn (_ node name)
+    (let ((forms (List drop 4 node)))
+      (if (null? forms) ()
+        (let ((form (List find (fn (_ f) (and (pair? f) (eq? (first f) name))) forms)))
+          (if (null? form) () (List second form)))))))
+
+; MEMBERS, the scopes of a group's rows, in the order TERMS give
+(def %sql-members-sorted
+  (fn (_ members terms)
+    (List map rest
+      (List sort
+        (fn (_ a b) (< (sql-keys-order (first a) (first b) terms) 0))
+        (sql-swept-map
+          (fn (_ member)
+            (pair (List map (fn (_ term) (sql-eval (first term) member)) terms) member))
+          members)))))
 
 ; What the aggregate FUNCTION of NODE is for the group of SCOPE: of its
-; rows that NODE's FILTER is true of, when it has one
+; rows that NODE's FILTER is true of, when it has one, in the order of the
+; ORDER BY among its arguments, when it has one
 (def %sql-aggregated
   (fn (_ function node scope)
-    (let ((test (sql-call-filter node)))
+    (let ((test (sql-call-filter node)) (terms (sql-call-order node)))
+      (when (and (List ref 3 node)
+                 (not (List all? (fn (_ term) (List includes? (first term) (List third node))) terms)))
+        (error "Binder Error: In a DISTINCT aggregate, ORDER BY expressions must appear in the argument list"))
       (function SqlAggregate node
-        (if (null? test) scope
-          (pair (first scope)
-            (pair (List second scope)
-              (pair (list (sql-swept-filter
-                            (fn (_ member) (eq? (%sql-truth (sql-eval test member)) #t))
-                            (first (List third scope))))
-                    (rest (rest (rest scope)))))))))))
+        (if (and (null? test) (null? terms)) scope
+          (let ((kept (if (null? test) (first (List third scope))
+                        (sql-swept-filter
+                          (fn (_ member) (eq? (%sql-truth (sql-eval test member)) #t))
+                          (first (List third scope))))))
+            (pair (first scope)
+              (pair (List second scope)
+                (pair (list (if (null? terms) kept (%sql-members-sorted kept terms)))
+                      (rest (rest (rest scope))))))))))))
 
 ; An aggregate CALL answered for the group of SCOPE, as a window's frame
 ; is one.  A scalar function is refused, and a name nothing has.
@@ -3545,7 +3944,8 @@
             (let ((function (class-static-ref SqlFunction name)))
               (when (%sql-among? name %sql-window-symbols)
                 (error "Binder Error: Window functions are not supported here"))
-              (unless (or (null? function) (null? (sql-call-filter node)))
+              (unless (or (null? function)
+                          (and (null? (sql-call-filter node)) (null? (sql-call-order node))))
                 (error (Str8 append "Invalid Input Error: Function \"" (sql-lower (List second node))
                                     "\" is a Scalar Function. \"DISTINCT\", \"FILTER\", and \"ORDER BY\" are only applicable to window and aggregate functions.")))
               (when (or (null? function) (List ref 3 node)
@@ -3556,7 +3956,7 @@
                 (%sql-arguments name
                   (List map (fn (_ a) (sql-eval a scope)) (List third node)))
                 node)))
-          ((sql-aggregated? (List third node))
+          ((or (sql-aggregated? (List third node)) (sql-aggregated? (sql-call-order node)))
             (error "Binder Error: aggregate function calls cannot be nested"))
           ((sql-windowed? (List third node))
             (error "Binder Error: aggregate function calls cannot contain window function calls"))
@@ -3661,7 +4061,8 @@
 (def %sql-call-names
   (list (pair "substring" "\"substring\"") (pair "trim" "\"trim\"")
         (pair "replace" "\"replace\"") (pair "left" "\"left\"")
-        (pair "right" "\"right\"") (pair "nullif" "\"nullif\"")
+        (pair "right" "\"right\"") (pair "first" "\"first\"")
+        (pair "last" "\"last\"") (pair "mode" "\"mode\"") (pair "nullif" "\"nullif\"")
         (pair "coalesce" "COALESCE") (pair "ifnull" "COALESCE")
         (pair "year" "\"year\"") (pair "month" "\"month\"") (pair "day" "\"day\"")
         (pair "hour" "\"hour\"") (pair "minute" "\"minute\"")
@@ -3803,13 +4204,19 @@
                         (self of))))))))
 
 ; A call the parser made from a form of its own, spelled as DuckDB spells
-; the form back.  The form is the call node's fifth element, a list
-; starting with its name.
+; the form back.  A form is an element of the call node after its fourth, a
+; list starting with its name.  An aggregate may have two, its ORDER BY and
+; then its FILTER, and the last is spelled around the rest.
 (def-class SqlForm ()
   (static
     (method filter (self node)
-      (Str8 append (sql-expr-name (List take 4 node))
+      (Str8 append (sql-expr-name (List take (- (List length node) 1) node))
                    " FILTER (WHERE " (sql-expr-name (sql-call-filter node)) ")"))
+    ; The ORDER BY goes before the parenthesis that closes the arguments
+    (method order (self node)
+      (let ((call (sql-expr-name (List take 4 node))))
+        (Str8 append (Str8 sub 0 (- (Str8 length call) 1) call) " ORDER BY "
+                     (Str8 join ", " (List map %sql-term-text (sql-call-order node))) ")")))
     (method subscript (self node)
       (let ((args (List third node)))
         (Str8 append (sql-expr-name (first args)) "[" (sql-expr-name (List second args)) "]")))
@@ -3924,7 +4331,7 @@
       (let ((args (List third node)) (form (List drop 4 node)))
         (match
           ((not (null? form))
-            ((class-static-ref SqlForm (first (first form))) SqlForm node))
+            ((class-static-ref SqlForm (first (List last form))) SqlForm node))
           ((and (%sql-aggregate? (List second node))
                 (sql-same-name? (List second node) "count")
                 (or (null? args) (eq? (first (first args)) (lit star))))
@@ -4340,11 +4747,12 @@
 
 (provide sql/eval
   sql-eval sql-key-name sql-expr-name sql-scope sql-select-runner! sql-column
-  sql-column-also sql-range-values sql-call-filter
+  sql-column-also sql-range-values sql-call-filter sql-call-order
   sql-column-hidden? sql-column-hide sql-column-node sql-column-index
   sql-aggregated? sql-aggregate-call? sql-common-type sql-cast
   sql-windowed? sql-scope-windowed sql-window-aggregate
   sql-truth sql-order sql-null? sql-value-text sql-type-heading
+  sql-key-order sql-keys-order
   sql-type-name sql-numeric-type? sql-pointed? sql-function-names
   sql-text-blob sql-bytes-blob
   sql-swept-map sql-swept-map-over sql-swept-filter sql-swept-each sql-int-type?
