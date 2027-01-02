@@ -61,14 +61,15 @@
       (list "GROUP BY expression | alias | place in the list, ..."
             "GROUP BY ALL    every item that holds no aggregate"
             "HAVING condition    keeps the groups it is true for"
-            "An aggregate takes DISTINCT inside its call: count(DISTINCT x).")
+            "An aggregate takes DISTINCT inside its call, count(DISTINCT x), and"
+            "after its arguments ORDER BY: string_agg(x, ', ' ORDER BY y DESC).")
       (list "SELECT b, count(*), avg(a) FROM t GROUP BY ALL HAVING count(*) > 1;"))
     (list "window" "A value for a row from the rows around it."
       (list "function(...) OVER ([PARTITION BY expression, ...]"
             "                    [ORDER BY expression [DESC] [NULLS FIRST | LAST], ...]"
             "                    [frame])"
             "function(...) OVER name       a window of the WINDOW clause"
-            "count sum avg min max list            over the frame, after OVER"
+            "count sum avg and the other aggregates   over the frame, after OVER"
             "A frame is ROWS, RANGE or GROUPS, then BETWEEN end AND end, or one"
             "end, up to the row: UNBOUNDED PRECEDING, x PRECEDING, CURRENT ROW,"
             "x FOLLOWING, UNBOUNDED FOLLOWING.  ROWS counts rows, GROUPS runs of"
@@ -446,18 +447,84 @@
     (list "sum" "sum([DISTINCT] x)"
           "a group's values added"
           "group" (list))
-    (list "min" "min(x)"
-          "the smallest of a group's values"
+    (list "min" "min(x [, n])"
+          "the smallest of a group's values; with n a list of the n smallest"
           "group" (list))
-    (list "max" "max(x)"
-          "the largest of a group's values"
+    (list "max" "max(x [, n])"
+          "the largest of a group's values; with n a list of the n largest"
           "group" (list))
     (list "avg" "avg([DISTINCT] x)"
           "the mean of a group's values, a DOUBLE"
-          "group" (list))
+          "group" (list "mean"))
     (list "list" "list(x)"
           "a group's values as a list"
           "group" (list "array_agg"))
+    (list "first" "first(x)"
+          "the value of the group's first row, NULL or not"
+          "group" (list))
+    (list "last" "last(x)"
+          "the value of the group's last row, NULL or not"
+          "group" (list))
+    (list "any_value" "any_value(x)"
+          "the group's first value that is not NULL"
+          "group" (list "arbitrary"))
+    (list "string_agg" "string_agg(x [, 'between'] [ORDER BY ...])"
+          "the values as one text, a comma between them unless another is given"
+          "group" (list "group_concat" "listagg"))
+    (list "arg_max" "arg_max(x, y [, n])"
+          "x in the row where y is the greatest; with n a list from n rows"
+          "group" (list "argmax" "max_by"))
+    (list "arg_min" "arg_min(x, y [, n])"
+          "x in the row where y is the least; with n a list from n rows"
+          "group" (list "argmin" "min_by"))
+    (list "median" "median(x)"
+          "the value in the middle, or between the two in the middle"
+          "group" (list))
+    (list "quantile_cont" "quantile_cont(x, part | [part, ...])"
+          "the value a part of the way through them, from 0 to 1, between two if it falls there"
+          "group" (list))
+    (list "quantile_disc" "quantile_disc(x, part | [part, ...])"
+          "the value a part of the way through them, from 0 to 1, always one of them"
+          "group" (list "quantile"))
+    (list "mode" "mode(x)"
+          "the value there are most of"
+          "group" (list))
+    (list "stddev" "stddev(x)"
+          "the standard deviation of a sample"
+          "group" (list "stddev_samp"))
+    (list "stddev_pop" "stddev_pop(x)"
+          "the standard deviation of a whole population"
+          "group" (list))
+    (list "variance" "variance(x)"
+          "the variance of a sample"
+          "group" (list "var_samp"))
+    (list "var_pop" "var_pop(x)"
+          "the variance of a whole population"
+          "group" (list))
+    (list "sem" "sem(x)"
+          "the standard error of the mean"
+          "group" (list))
+    (list "corr" "corr(y, x)"
+          "how closely two numbers go together, from -1 to 1"
+          "group" (list))
+    (list "covar_samp" "covar_samp(y, x)"
+          "the covariance of a sample"
+          "group" (list))
+    (list "covar_pop" "covar_pop(y, x)"
+          "the covariance of a whole population"
+          "group" (list))
+    (list "bool_and" "bool_and(x)"
+          "whether every value is true"
+          "group" (list))
+    (list "bool_or" "bool_or(x)"
+          "whether any value is true"
+          "group" (list))
+    (list "count_if" "count_if(x)"
+          "how many values are true"
+          "group" (list "countif"))
+    (list "product" "product(x)"
+          "the values multiplied, a DOUBLE"
+          "group" (list))
     (list "row_number" "row_number() OVER (...)"
           "a row's place in its partition, from 1"
           "window" (list))

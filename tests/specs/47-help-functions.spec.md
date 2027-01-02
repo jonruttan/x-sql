@@ -71,9 +71,13 @@ group: A row for a group of rows.
   GROUP BY expression | alias | place in the list, ...
   GROUP BY ALL    every item that holds no aggregate
   HAVING condition    keeps the groups it is true for
-  An aggregate takes DISTINCT inside its call: count(DISTINCT x).
+  An aggregate takes DISTINCT inside its call, count(DISTINCT x), and
+  after its arguments ORDER BY: string_agg(x, ', ' ORDER BY y DESC).
 Functions, each with .help NAME:
-  count sum min max avg list
+  count sum min max avg list first last any_value string_agg arg_max
+  arg_min median quantile_cont quantile_disc mode stddev stddev_pop
+  variance var_pop sem corr covar_samp covar_pop bool_and bool_or
+  count_if product
 For example:
   SELECT b, count(*), avg(a) FROM t GROUP BY ALL HAVING count(*) > 1;
 ```

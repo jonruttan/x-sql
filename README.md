@@ -195,9 +195,15 @@ What is built:
   ALL` whose second side reads the table itself, answered over the rows
   last added until none is. Nothing stops a recursion that never ends
   but the memory it is given.
-- **Groups.** `count`, `sum`, `avg`, `min` and `max`, with `DISTINCT` inside a
-  call and `FILTER (WHERE ...)` after it, `OVER` a window too; `GROUP BY` an expression, an alias, a place in the list, or
-  `ALL`; `HAVING`.
+- **Groups.** `count sum avg min max list first last any_value string_agg
+  arg_max arg_min median quantile_cont quantile_disc mode stddev
+  stddev_pop variance var_pop sem corr covar_samp covar_pop bool_and
+  bool_or count_if product`, and DuckDB's other names for them, with
+  `DISTINCT` inside a call, `ORDER BY` after its arguments and `FILTER
+  (WHERE ...)` after it, `OVER` a window too; `GROUP BY` an expression,
+  an alias, a place in the list, or `ALL`; `HAVING`. Of values that tie,
+  `mode`, `arg_max` and `arg_min` take the one that comes first, where
+  DuckDB may take another.
 - **Windows.** `row_number`, `rank`, `dense_rank`, `percent_rank`,
   `cume_dist`, `ntile`, `lag`, `lead`, `first_value`, `last_value`,
   `nth_value` and the aggregates, each `OVER` a window with `PARTITION

@@ -38,12 +38,12 @@
   sql-types-resolved)
 (import sql/eval
   sql-eval sql-expr-name sql-scope sql-select-runner! sql-column
-  sql-column-also sql-range-values sql-call-filter
+  sql-column-also sql-range-values sql-call-filter sql-call-order
   sql-column-hidden? sql-column-hide sql-column-node sql-column-index
   sql-common-type
   sql-aggregated? sql-aggregate-call? sql-cast
   sql-windowed? sql-scope-windowed sql-window-aggregate sql-type-name sql-pointed?
-  sql-truth sql-order sql-null? sql-value-text
+  sql-truth sql-order sql-null? sql-value-text sql-key-order sql-keys-order
   sql-swept-map sql-swept-map-over sql-swept-filter sql-swept-each sql-int-type?
   sql-text-type? sql-enum-type?)
 
@@ -970,23 +970,6 @@
           (if (null? item) e (first item))))
       (#t e))))
 
-; -1, 0 or 1: how two values stand under one term.  A NULL is last unless
-; the term says NULLS FIRST, whichever way the term sorts.
-(def %sql-key-order
-  (fn (_ a b term)
-    (let ((nulls-first (eq? (List third term) (lit first))))
-      (match
-        ((and (sql-null? a) (sql-null? b)) 0)
-        ((sql-null? a) (if nulls-first -1 1))
-        ((sql-null? b) (if nulls-first 1 -1))
-        (#t (let ((c (sql-order a b))) (if (List second term) (- 0 c) c)))))))
-
-(def %sql-keys-order
-  (fn (self xs ys terms)
-    (if (null? terms) 0
-      (let ((c (%sql-key-order (first xs) (first ys) (first terms))))
-        (if (= c 0) (self (rest xs) (rest ys) (rest terms)) c)))))
-
 ; SCOPES in the order TERMS give, EXPRS what each term sorts by; rows that
 ; tie keep their order
 (def %sql-sorted
@@ -994,7 +977,7 @@
     (if (null? terms) scopes
       (List map rest
         (List sort
-          (fn (_ a b) (< (%sql-keys-order (first a) (first b) terms) 0))
+          (fn (_ a b) (< (sql-keys-order (first a) (first b) terms) 0))
           (sql-swept-map
             (fn (_ s) (pair (List map (fn (_ e) (sql-eval e s)) exprs) s))
             scopes))))))
@@ -1140,7 +1123,7 @@
         (List fold
           (fn (_ runs e)
             (if (and (not (null? runs))
-                     (= (%sql-keys-order (List second (first (first runs))) (List second e) terms) 0))
+                     (= (sql-keys-order (List second (first (first runs))) (List second e) terms) 0))
               (pair (pair e (first runs)) (rest runs))
               (pair (list e) runs)))
           () entries)))))
@@ -1223,10 +1206,10 @@
         (let ((value (%sql-range-value end scope part)) (term (first (List ref 6 part))))
           (if high
             (- (%sql-keys-before (List ref 5 part)
-                 (fn (_ key) (> (%sql-key-order (first key) value term) 0)) 0)
+                 (fn (_ key) (> (sql-key-order (first key) value term) 0)) 0)
                1)
             (%sql-keys-before (List ref 5 part)
-              (fn (_ key) (>= (%sql-key-order (first key) value term) 0)) 0)))))))
+              (fn (_ key) (>= (sql-key-order (first key) value term) 0)) 0)))))))
 
 ; The frame a window has when none is written: from its partition's start
 ; to the row's last peer
@@ -1429,7 +1412,7 @@
     (let ((call (List second node)) (terms (List ref 3 node)))
       (let ((sorted (if (null? terms) entries
                       (List sort
-                        (fn (_ a b) (< (%sql-keys-order (List second a) (List second b) terms) 0))
+                        (fn (_ a b) (< (sql-keys-order (List second a) (List second b) terms) 0))
                         entries))))
         (let ((part (let ((runs (%sql-window-runs sorted terms)))
                       (list (List map (fn (_ e) (List third e)) sorted)
@@ -1439,6 +1422,9 @@
                             (%sql-run-ends runs 0))))
               (window (class-static-ref SqlWindow
                         (Str8 ->sym (sql-lower (List second call))))))
+          (unless (or (null? window) (null? (sql-call-order call)))
+            (error (Str8 append "Not implemented Error: ORDER BY inside the window function \""
+                                (sql-lower (List second call)) "\"")))
           (unless (or (null? window) (null? (sql-call-filter call)))
             (error (Str8 append "Binder Error: FILTER is not implemented for the window function \""
                                 (sql-lower (List second call)) "\"")))
