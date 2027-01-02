@@ -33,6 +33,9 @@
 (import sql/sqlite-write sql-sqlite-insert sql-sqlite-delete sql-sqlite-update
   sql-sqlite-drop sql-sqlite-create)
 (import sql/parse sql-parse)
+(import sql/types
+  sql-enum-of sql-type-named? sql-type-define! sql-type-forget! sql-types-using
+  sql-types-resolved)
 (import sql/eval
   sql-eval sql-expr-name sql-scope sql-select-runner! sql-column
   sql-column-also sql-range-values sql-call-filter
@@ -41,7 +44,8 @@
   sql-aggregated? sql-aggregate-call? sql-cast
   sql-windowed? sql-scope-windowed sql-window-aggregate sql-type-name sql-pointed?
   sql-truth sql-order sql-null? sql-value-text
-  sql-swept-map sql-swept-map-over sql-swept-filter sql-swept-each sql-int-type?)
+  sql-swept-map sql-swept-map-over sql-swept-filter sql-swept-each sql-int-type?
+  sql-text-type? sql-enum-type?)
 
 ; --- the tables --------------------------------------------------------------
 
@@ -304,13 +308,15 @@
     (guard (_ ()) (first (sql-eval e (sql-scope columns (%sql-nulls columns) () ()))))))
 
 ; Whether two values of the types A and B are equal just when they are
-; shown as the same text: two whole numbers of any widths, or two values
+; shown as the same text: two whole numbers of any widths, two texts, a
+; value of an ENUM being one, or two values
 ; of one type that is not a floating point number, a list or a struct
 (def %sql-key-types?
   (fn (_ a b)
     (match
       ((or (null? a) (null? b)) #f)
       ((and (sql-int-type? a) (sql-int-type? b)) #t)
+      ((and (sql-text-type? a) (sql-text-type? b)) #t)
       ((not (equal? a b)) #f)
       ((pair? a) (eq? (first a) (lit decimal)))
       (#t (not (List includes? a (list (lit double) (lit real) (lit null))))))))
@@ -1722,7 +1728,7 @@
 
 ; The rows of a VALUES STMT as a result: its columns col0, col1 and on,
 ; each in the type its values share, a string written as it is not
-; counted unless the others are all NULL, and each value cast to it
+; counted unless the others are all NULL or of an ENUM, and each value cast to it
 (def %sql-values-result
   (fn (_ stmt outer)
     (let ((exprs (List second stmt)))
@@ -1733,7 +1739,7 @@
                   (fn (_ column)
                     (let ((type-of (fn (_ cs) (sql-common-type (List map (fn (_ c) (first (rest c))) cs)))))
                       (let ((t (type-of (List reject (fn (_ c) (%sql-text-literal? (first c))) column))))
-                        (if (eq? t (lit null)) (type-of column) t))))
+                        (if (or (eq? t (lit null)) (sql-enum-type? t)) (type-of column) t))))
                   (List transpose
                     (List map (fn (_ es vs) (List map pair es vs)) exprs rows)))))
           (list (List map (fn (_ i) (Str8 str "col" i)) (List range 0 (List length types)))
@@ -1992,6 +1998,44 @@
       (list (first table) (List second table) rows))
     ()))
 
+; The ENUM of the values of the one column QUERY answers, as texts, each
+; once in the order they come and the NULLs left out
+(def %sql-enum-from
+  (fn (_ query)
+    (let ((result (%sql-query-result query ())))
+      (unless (= (List length (first result)) 1)
+        (error "Binder Error: The query must return a single column"))
+      (let ((seen (Dict make)))
+        (sql-enum-of
+          (List filter
+            (fn (_ text) (if (seen has? text) #f (do (seen set! text #t) #t)))
+            (List map (fn (_ row) (sql-value-text (first row)))
+              (List reject (fn (_ row) (sql-null? (first row))) (List third result)))))))))
+
+; The names of the tables with a column written with the type NAME
+(def %sql-tables-using
+  (fn (_ name)
+    (List filter
+      (fn (_ table)
+        (List any?
+          (fn (_ column)
+            (and (pair? (rest (rest column))) (List includes? (sql-lower name) (List third column))))
+          (sql-table-columns table)))
+      (sql-table-names))))
+
+; The type NAME refused to a statement that takes it away, when a type or a
+; table is written with it
+(def %sql-type-unused!
+  (fn (_ name)
+    (let ((line (fn (_ kind) (fn (_ user) (Str8 append kind " \"" user "\" depends on type \"" name "\".\n")))))
+      (let ((lines (List append (List map (line "type") (sql-types-using name))
+                                (List map (line "table") (%sql-tables-using name)))))
+        (unless (null? lines)
+          (error (Str8 append "Dependency Error: Cannot drop entry \"" name
+                              "\" because there are entries that depend on it.\n"
+                              (Str8 join "" lines)
+                              "Use DROP...CASCADE to drop all dependents.")))))))
+
 (def-class SqlStatement ()
   (static
     (method select (self stmt) (%sql-query-result stmt ()))
@@ -2129,14 +2173,38 @@
               (sql-sqlite-drop path name)))
           ((%sql-tables has? (%sql-key name)) (%sql-tables del! (%sql-key name)))
           ((not (List third stmt)) (%sql-table name)))
+        ()))
+    (method create-type (self stmt)
+      (let ((name (List second stmt)) (definition (List third stmt)))
+        (unless (null? (sql-opened))
+          (error "Binder Error: SQLite databases do not support creating types"))
+        (let ((there (sql-type-named? name)))
+          (match
+            ((and there (List ref 4 stmt)) ())
+            ((and there (not (List ref 3 stmt)))
+              (error (Str8 append "Catalog Error: Type with name \"" name "\" already exists!")))
+            (#t
+              (let ((type (if (and (pair? definition) (eq? (first definition) (lit enum-query)))
+                            (%sql-enum-from (List second definition))
+                            definition)))
+                (when there (%sql-type-unused! name))
+                (sql-type-define! name type (List ref 5 stmt))))))
+        ()))
+    (method drop-type (self stmt)
+      (let ((name (List second stmt)))
+        (match
+          ((sql-type-named? name)
+            (do (%sql-type-unused! name) (sql-type-forget! name)))
+          ((not (List third stmt))
+            (error (Str8 append "Catalog Error: Type with name " name " does not exist!"))))
         ()))))
 
-; A statement run.  What a WITH named in a run that raised is not left for
+; A statement run, the types it names looked up.  What a WITH named in a run that raised is not left for
 ; this one.
 (def sql-execute
   (fn (_ stmt)
     (List for-each (fn (_ name) (%sql-withs del! name)) (%sql-withs keys))
-    ((class-static-ref SqlStatement (first stmt)) SqlStatement stmt)))
+    ((class-static-ref SqlStatement (first stmt)) SqlStatement (sql-types-resolved stmt))))
 
 (provide sql/exec sql-execute sql-table-names sql-table-columns sql-attached
   sql-opened sql-open-file!)
