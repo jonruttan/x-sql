@@ -100,3 +100,43 @@ result, the result itself; `sql-shown` shows it as `sql-run` shows a text's.
 ```
 ---
     (("Title" 'block "Between." 'block "End.") #t)
+
+## the printer
+
+`sql-repl-print`, the lang's `%repl-print`, shows the answer of a source as
+the prompt shows a statement's.
+
+### a result is shown as its box
+
+```x
+((Assoc get (lit %repl-print) (Lang get "sql")) (sql-in "SELECT 1 + 2 AS three;\n"))
+```
+---
+```output
+┌───────┐
+│ three │
+│ int32 │
+├───────┤
+│     3 │
+└───────┘
+```
+
+### a server's answer is text, and is shown as it is
+
+```x
+(sql-repl-print "INSERT 0 1\n")
+```
+---
+```output
+INSERT 0 1
+```
+
+### no result shows nothing
+
+```x
+(do (sql-repl-print (sql-in "-- nothing\n")) (display "after"))
+```
+---
+```output
+after
+```
