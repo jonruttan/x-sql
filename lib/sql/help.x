@@ -92,8 +92,12 @@
       (list "SELECT a FROM t ORDER BY a DESC NULLS FIRST LIMIT 10;"))
     (list "create" "A new table, in memory for the life of the session."
       (list "CREATE [OR REPLACE] TABLE [IF NOT EXISTS] name (column type, ...)"
-            "See .help types.")
-      (list "CREATE TABLE t (a INTEGER, b VARCHAR, price DECIMAL(8,2));"))
+            "See .help types."
+            "CREATE [OR REPLACE] TYPE [IF NOT EXISTS] name AS type"
+            "CREATE TYPE name AS ENUM ('value', ...)   texts of a few, in an order"
+            "CREATE TYPE name AS ENUM (SELECT ...)     the values of a column")
+      (list "CREATE TABLE t (a INTEGER, b VARCHAR, price DECIMAL(8,2));"
+            "CREATE TYPE size AS ENUM ('small', 'medium', 'large');"))
     (list "insert" "Rows into a table, each value cast to its column's type."
       (list "INSERT INTO table [(column, ...)] VALUES (value, ...), ..."
             "A column not named is NULL.")
@@ -160,8 +164,9 @@
       (list "SELECT name, score FROM 'people.csv' WHERE active ORDER BY score DESC;"
             "COPY (SELECT * FROM t WHERE a > 1) TO 'out.json';"
             "COPY t TO 'out.parquet';"))
-    (list "drop" "A table gone."
-      (list "DROP TABLE [IF EXISTS] name")
+    (list "drop" "A table or a type gone."
+      (list "DROP TABLE [IF EXISTS] name"
+            "DROP TYPE [IF EXISTS] name      while nothing is made with it")
       (list "DROP TABLE IF EXISTS t;"))
     (list "lists" "Lists and structs: values that hold values."
       (list "[1, 2, 3]                      a list; type[] is its type"
@@ -218,6 +223,8 @@
             "                       is no plain character as \\x and two digits"
             "DATE  TIME  TIMESTAMP  INTERVAL     see .help dates"
             "TIMESTAMPTZ            a moment with a time zone; see .help zones"
+            "ENUM ('a', 'b', ...)   one of a few texts, in the order written;"
+            "                       CREATE TYPE names one, see .help create"
             "A constant: 42 is an INTEGER or the wider type that holds it, and"
             "beside a TINYINT or SMALLINT one of those when it fits; 1.50 is a"
             "DECIMAL(3,2), 1e3 a DOUBLE, 'text' a VARCHAR.")
@@ -411,6 +418,21 @@
           "functions" (list))
     (list "typeof" "typeof(value)"
           "the name of the value's type"
+          "functions" (list))
+    (list "enum_range" "enum_range(value)"
+          "the values of the ENUM the value is of, in order; NULL::type will do"
+          "functions" (list))
+    (list "enum_first" "enum_first(value)"
+          "the first value of the ENUM the value is of"
+          "functions" (list))
+    (list "enum_last" "enum_last(value)"
+          "the last value of the ENUM the value is of"
+          "functions" (list))
+    (list "enum_code" "enum_code(value)"
+          "the value's place in its ENUM, from 0"
+          "functions" (list))
+    (list "enum_range_boundary" "enum_range_boundary(from, to)"
+          "the ENUM's values from one to the other; NULL is the first or the last"
           "functions" (list))
     (list "current_setting" "current_setting('name')"
           "what a setting is: TimeZone"

@@ -50,7 +50,7 @@
 (import x/core/doors char->int int& int+ int- int* int/ int< int= int>> int<< str-byte-ref str-byte-len)
 (import x/core/logic equal?)
 (import sql/number sql-double-bytes sql-single-bytes sql-double-to-bytes sql-single-to-bytes)
-(import sql/eval sql-bytes-blob sql-cast sql-value-text)
+(import sql/eval sql-bytes-blob sql-cast sql-value-text sql-enum-type?)
 (import sql/words sql-lower)
 
 ; --- bytes -------------------------------------------------------------------
@@ -1255,7 +1255,10 @@
                 (pair (pair (%pq-group-element name %pq-optional (List length held) ())
                             (List flat-map first held))
                       (List flat-map rest held)))))
-        (#t (pair (list (%pq-leaf-element name t)) (list (list t path steps))))))))
+        ; A value of an ENUM is written as its text
+        (#t
+          (let ((t (if (sql-enum-type? t) (lit varchar) t)))
+            (pair (list (%pq-leaf-element name t)) (list (list t path steps)))))))))
 
 ; NAMES with each that an earlier one is, in either case, told from it by
 ; a number after it, as DuckDB names them

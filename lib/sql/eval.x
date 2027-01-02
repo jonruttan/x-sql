@@ -44,6 +44,7 @@
   sql-month-names sql-day-of-year sql-iso-week sql-part-name sql-moment-diff sql-moment-trunc
   sql-moments-apart sql-bucket-origin-months sql-bucket-origin
   sql-bucket-start sql-bucket-start-months)
+(import sql/types sql-enum-values-text)
 (import sql/format
   sql-format-items sql-format-zoned? sql-format-write sql-format-read)
 (import sql/zone
@@ -126,6 +127,7 @@
 (def %sql-decimal? (fn (_ t) (and (pair? t) (eq? (first t) (lit decimal)))))
 (def %sql-list? (fn (_ t) (and (pair? t) (eq? (first t) (lit list)))))
 (def %sql-struct? (fn (_ t) (and (pair? t) (eq? (first t) (lit struct)))))
+(def %sql-enum? (fn (_ t) (and (pair? t) (eq? (first t) (lit enum)))))
 (def %sql-nested? (fn (_ t) (or (%sql-list? t) (%sql-struct? t))))
 
 ; A struct whose fields have no names, which DuckDB calls a tuple: every
@@ -207,16 +209,26 @@
                   (if (%sql-null-type? (List second f)) "\"NULL\"" (self (List second f)))))
               (rest t)))
           ")"))
+      ((%sql-enum? t) (Str8 append "ENUM" (sql-enum-values-text (rest t))))
       (#t (List second (%sql-row t %sql-type-rows))))))
 
-; A struct is headed by its SQL name in lower case, and a list by its
-; element's heading
+; TEXT in lower case but for what is in single quotes
+(def %sql-lower-unquoted
+  (fn (_ text)
+    (let ((parts (Str8 split "'" text)))
+      (Str8 join "'"
+        (List map
+          (fn (_ i part) (if (= (Num remainder i 2) 0) (Str8 downcase part) part))
+          (List range 0 (List length parts)) parts)))))
+
+; A struct and an ENUM are headed by their SQL names in lower case, the
+; ENUM's values as they are, and a list by its element's heading
 (def sql-type-heading
   (fn (self t)
     (match
       ((%sql-decimal? t) (Str8 append "decimal" (%sql-decimal-name t)))
       ((%sql-list? t) (Str8 append (self (List second t)) "[]"))
-      ((%sql-struct? t) (Str8 downcase (%sql-type-name t)))
+      ((or (%sql-struct? t) (%sql-enum? t)) (%sql-lower-unquoted (%sql-type-name t)))
       (#t (List third (%sql-row t %sql-type-rows))))))
 
 (def sql-numeric-type? %sql-numeric?)
@@ -475,7 +487,7 @@
                         (rest t) (%sql-members v)))
             "}"))
         ((eq? t (lit boolean)) (if x "true" "false"))
-        ((eq? t (lit varchar)) x)
+        ((or (eq? t (lit varchar)) (%sql-enum? t)) x)
         ((%sql-double? t) (sql-double-text x))
         ((%sql-real? t) (sql-real-text x))
         ((eq? t (lit date)) (sql-date-text x))
@@ -488,6 +500,23 @@
         (#t (Str8 str x))))))
 
 (def %sql-null? (fn (_ v) (null? (rest v))))
+
+; --- ENUM ----------------------------------------------------------------------
+;
+; A value of an ENUM is held as its text, and its place among the type's
+; values says how it stands beside another of the same type.  Beside
+; anything else it is a text.
+
+; A text, or a value of an ENUM, which is shown as one
+(def %sql-text-type? (fn (_ t) (or (eq? t (lit varchar)) (%sql-enum? t))))
+
+; V with a value of an ENUM made a text
+(def %sql-enum-text
+  (fn (_ v) (if (%sql-enum? (first v)) (pair (lit varchar) (rest v)) v)))
+
+; The place, from 0, of the text X among the values of the ENUM T, or nil
+(def %sql-enum-place
+  (fn (_ t x) (List find-index (fn (_ value) (Str8 =? value x)) (rest t))))
 
 ; --- numbers of unlike types -------------------------------------------------
 
@@ -525,6 +554,7 @@
       (match
         ((null? known) (lit null))
         ((List all? (fn (_ t) (equal? t (first known))) known) (first known))
+        ((List all? %sql-text-type? known) (lit varchar))
         ((and (List all? %sql-moment-type? known) (List any? %sql-zoned? known))
           (lit timestamptz))
         ((List all? %sql-list? known)
@@ -838,6 +868,11 @@
                 (if (< sx sy) -1 (if (= sx sy) 0 1))))))
         ((and (eq? ta (lit varchar)) (eq? tb (lit varchar)))
           (if (Str8 <? x y) -1 (if (Str8 =? x y) 0 1)))
+        ((and (%sql-enum? ta) (equal? ta tb))
+          (let ((px (%sql-enum-place ta x)) (py (%sql-enum-place tb y)))
+            (if (< px py) -1 (if (= px py) 0 1))))
+        ((or (%sql-enum? ta) (%sql-enum? tb))
+          (%sql-order (%sql-enum-text a) (%sql-enum-text b)))
         ((and (or (%sql-zoned? ta) (%sql-zoned? tb))
               (or (%sql-moment-type? ta) (eq? ta (lit varchar)))
               (or (%sql-moment-type? tb) (eq? tb (lit varchar))))
@@ -2020,7 +2055,7 @@
                                                (Str8 join ", " (List repeat (List length args) "T"))
                                                ") -> T[]'")))
                         (sql-common-type firm))))
-          (let ((t (if (and (%sql-null-type? common)
+          (let ((t (if (and (or (%sql-null-type? common) (%sql-enum? common))
                             (not (= (List length firm) (List length args))))
                      (lit varchar)
                      common)))
@@ -2734,7 +2769,58 @@
       (%sql-arity "typeof" args (list 1))
       (pair (lit varchar)
         (if (%sql-null-type? (first (first args))) "\"NULL\""
-          (%sql-type-name (first (first args))))))))
+          (%sql-type-name (first (first args))))))
+    ; The values of the ENUM an argument is of, whatever the argument is
+    (method enum_range (self args node)
+      (pair (list (lit list) (lit varchar))
+            (list (rest (%sql-enum-argument "enum_range" args)))))
+    (method enum_first (self args node)
+      (let ((values (rest (%sql-enum-argument "enum_first" args))))
+        (pair (lit varchar) (if (null? values) () (first values)))))
+    (method enum_last (self args node)
+      (let ((values (rest (%sql-enum-argument "enum_last" args))))
+        (pair (lit varchar) (if (null? values) () (List last values)))))
+    ; A value's place among its ENUM's, from 0, in the narrowest type that
+    ; numbers them all
+    (method enum_code (self args node)
+      (let ((t (%sql-enum-argument "enum_code" args)))
+        (pair (%sql-enum-code-type (List length (rest t)))
+          (if (%sql-null? (first args)) ()
+            (%sql-enum-place t (rest (first args)))))))
+    ; The values from one to another, a NULL for either the first or the
+    ; last there is
+    (method enum_range_boundary (self args node)
+      (%sql-arity "enum_range_boundary" args (list 2))
+      (let ((low (first args)) (high (List second args))
+            (t (%sql-enum-shared (List map first args))))
+        (let ((from (if (%sql-null? low) 0 (%sql-enum-place t (rest low))))
+              (to (if (%sql-null? high) (- (List length (rest t)) 1)
+                    (%sql-enum-place t (rest high)))))
+          (pair (list (lit list) (lit varchar))
+            (list (if (< to from) ()
+                    (List take (+ (- to from) 1) (List drop from (rest t)))))))))))
+
+; The type of NAME's one argument, which is to be an ENUM
+(def %sql-enum-argument
+  (fn (_ name args)
+    (%sql-arity name args (list 1))
+    (%sql-enum-shared (List map first args))))
+
+; The one ENUM that TYPES are, the NULL constants among them left out
+(def %sql-enum-shared
+  (fn (_ types)
+    (let ((known (List reject %sql-null-type? types)))
+      (when (or (null? known) (not (List all? %sql-enum? known)))
+        (error "Binder Error: This function needs an ENUM as an argument"))
+      (unless (List all? (fn (_ t) (equal? t (first known))) known)
+        (error "Binder Error: The parameters need to link to ONLY one enum OR be NULL"))
+      (first known))))
+
+; The type of the places of COUNT values, the last of them one less
+(def %sql-enum-code-type
+  (fn (_ count)
+    (List find (fn (_ t) (%sql-fits? t (%sql-max 0 (- count 1))))
+               (list (lit utinyint) (lit usmallint) (lit uinteger)))))
 
 ; The least or greatest of ARGS, the NULLs left out, in the type they all
 ; go into
@@ -2826,6 +2912,23 @@
       ((null? items) #f)
       ((eq? x (first items)) #t)
       (#t (self x (rest items))))))
+
+; The functions a value of an ENUM goes to as it is
+(def %sql-enum-functions
+  (list (lit typeof) (lit coalesce) (lit ifnull) (lit nullif) (lit greatest) (lit least)
+        (lit list_value) (lit list_pack) (lit struct_pack) (lit row) (lit list_append)
+        (lit array_append) (lit array_push_back) (lit list_prepend) (lit array_prepend)
+        (lit array_push_front) (lit list_resize) (lit array_resize) (lit enum_range)
+        (lit enum_first) (lit enum_last) (lit enum_code) (lit enum_range_boundary)))
+
+; VALUES, the arguments of the function NAME: a value of an ENUM is a text
+; to every function but those of %sql-enum-functions
+(def %sql-arguments
+  (fn (_ name values)
+    (if (and (List any? (fn (_ v) (%sql-enum? (first v))) values)
+             (not (%sql-among? name %sql-enum-functions)))
+      (List map %sql-enum-text values)
+      values)))
 
 ; The window functions' names as the symbols a call's name is
 (def %sql-window-symbols (List map (fn (_ name) (Str8 ->sym name)) sql-window-functions))
@@ -3450,7 +3553,8 @@
                 (error (Str8 str "Catalog Error: Scalar Function with name "
                                  (List second node) " does not exist!")))
               (function SqlFunction
-                (List map (fn (_ a) (sql-eval a scope)) (List third node))
+                (%sql-arguments name
+                  (List map (fn (_ a) (sql-eval a scope)) (List third node)))
                 node)))
           ((sql-aggregated? (List third node))
             (error "Binder Error: aggregate function calls cannot be nested"))
@@ -3495,8 +3599,8 @@
               (high (rest (%sql-compare v (sql-eval (List ref 3 node) scope) (fn (_ c) (<= c 0))))))
           (pair (lit boolean) (%sql-both low high)))))
     (method like (self node scope)
-      (let ((v (sql-eval (List second node) scope))
-            (pattern (sql-eval (List third node) scope)))
+      (let ((v (%sql-enum-text (sql-eval (List second node) scope)))
+            (pattern (%sql-enum-text (sql-eval (List third node) scope))))
         (%sql-texts "~~" (list v pattern))
         (pair (lit boolean)
           (if (or (%sql-null? v) (%sql-null? pattern)) ()
@@ -4064,6 +4168,17 @@
     (method varchar (self v t) (sql-value-text v))
     (method blob (self v t)
       (if (eq? (first v) (lit blob)) (rest v) (%sql-blob-read (rest v))))
+    ; A text that is one of the ENUM's values, as it is
+    (method enum (self v t)
+      (let ((from (first v)) (x (rest v)))
+        (match
+          ((equal? from t) x)
+          ((not (%sql-text-type? from)) (%sql-unimplemented-cast from t))
+          ((not (null? (%sql-enum-place t x))) x)
+          ((%sql-enum? from)
+            (error (Str8 append "Conversion Error: Type " (%sql-type-name from) " with value " x
+                                " can't be cast to the destination type " (%sql-type-name t))))
+          (#t (%sql-no-conversion x (%sql-type-name t))))))
     ; A column with no type, as a table made from a NULL constant has,
     ; holds only NULLs
     (method null (self v t)
@@ -4183,7 +4298,12 @@
           (#t (error (Str8 str "Not implemented Error: casting "
                                (%sql-type-name from) " to BOOLEAN"))))))))
 
-; The x value of V as the type T holds it
+(def %sql-unimplemented-cast
+  (fn (_ from t)
+    (error (Str8 str "Conversion Error: Unimplemented type for cast ("
+                     (%sql-type-name from) " -> " (%sql-type-name t) ")"))))
+
+; Whether a type is a list, a struct or neither
 (def %sql-nested-kind (fn (_ t) (if (%sql-nested? t) (first t) ())))
 
 ; The x value of V as the type T holds it.  A list goes into a list and a
@@ -4193,11 +4313,12 @@
   (fn (_ v t)
     (match
       ((%sql-null? v) ())
+      ((and (%sql-enum? (first v)) (not (%sql-enum? t)))
+        (sql-cast (%sql-enum-text v) t))
       ((and (not (eq? t (lit varchar))) (not (eq? (first v) (lit varchar)))
             (or (not (eq? (%sql-nested-kind (first v)) (%sql-nested-kind t)))
                 (not (eq? (eq? (first v) (lit blob)) (eq? t (lit blob))))))
-        (error (Str8 str "Conversion Error: Unimplemented type for cast ("
-                         (%sql-type-name (first v)) " -> " (%sql-type-name t) ")")))
+        (%sql-unimplemented-cast (first v) t))
       (#t ((class-static-ref SqlCast (if (pair? t) (first t) t)) SqlCast v t)))))
 
 ; The name of every function there is to call: those of a row's values,
@@ -4211,6 +4332,8 @@
       sql-window-functions)))
 
 (def sql-int-type? %sql-int?)
+(def sql-text-type? %sql-text-type?)
+(def sql-enum-type? %sql-enum?)
 (def sql-truth %sql-truth)
 (def sql-order %sql-order)
 (def sql-null? %sql-null?)
@@ -4224,4 +4347,5 @@
   sql-truth sql-order sql-null? sql-value-text sql-type-heading
   sql-type-name sql-numeric-type? sql-pointed? sql-function-names
   sql-text-blob sql-bytes-blob
-  sql-swept-map sql-swept-map-over sql-swept-filter sql-swept-each sql-int-type?)
+  sql-swept-map sql-swept-map-over sql-swept-filter sql-swept-each sql-int-type?
+  sql-text-type? sql-enum-type?)

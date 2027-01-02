@@ -123,7 +123,8 @@
 (import x/type/str)
 (import sql/words
   sql-upper sql-lower sql-same-name? sql-binary-ops sql-type-words
-  sql-file-functions)
+  sql-types-unbuilt sql-file-functions)
+(import sql/types sql-enum-values-text sql-enum-of sql-type-uses sql-types-resolved)
 (import sql/lex sql-tokenize)
 (import sql/number sql-decimal-read)
 
@@ -292,6 +293,15 @@
           ((not (null? without)) (pair (first type) (first without)))
           (#t type))))))
 
+; A type of a name that is none of DuckDB's own: one CREATE TYPE may have
+; made, which is looked up when the statement runs
+(def %sql-type-reference
+  (fn (_ ts)
+    (let ((name (%sql-name ts)))
+      (when (List includes? (sql-upper name) sql-types-unbuilt)
+        (error (Str8 append "Not implemented Error: the type " name)))
+      (pair (list (list (lit named-type) name) name) (rest ts)))))
+
 (def %sql-type-named
   (fn (_ ts)
     (when (null? ts) (%sql-near ts))
@@ -299,9 +309,8 @@
                  (fn (_ r) (str=? (first r) (sql-upper (List second (first ts)))))
                  sql-type-words))
           (args (%sql-type-arguments (rest ts))))
-      (when (null? row)
-        (error (Str8 str "Not implemented Error: the type " (List second (first ts)))))
-      (let ((given (first args))
+      (if (null? row) (%sql-type-reference ts)
+       (let ((given (first args))
             (shown (Str8 append
                      (if (null? (List third row)) (List second (first ts)) (List third row))
                      (if (null? (first args)) ""
@@ -315,7 +324,7 @@
                                (#t given)))
                       (List second row))
                     shown)
-              (rest args))))))
+              (rest args)))))))
 
 ; TS after an opening parenthesis: an expression and the parenthesis that
 ; closes it
@@ -399,13 +408,32 @@
               (rest (rest fields)))
         (%sql-near (rest fields))))))
 
-; A type: a STRUCT of fields or a type by its name, and [] after it, once
+; One value of an ENUM type, a string
+(def %sql-enum-value
+  (fn (_ ts)
+    (if (and (not (null? ts)) (eq? (first (first ts)) (lit str)))
+      (pair (List second (first ts)) (rest ts))
+      (%sql-near ts))))
+
+; An ENUM's values, TS at the word.  A heading shows the word as it was
+; written.
+(def %sql-enum-type
+  (fn (_ ts)
+    (let ((values (if (%sql-op? (rest (rest ts)) ")") (pair () (List drop 3 ts))
+                    (%sql-parenthesized %sql-enum-value (rest ts)))))
+      (pair (list (sql-enum-of (first values))
+                  (Str8 append (List second (first ts)) (sql-enum-values-text (first values))))
+            (rest values)))))
+
+; A type: a STRUCT of fields, an ENUM of values or a type by its name, and [] after it, once
 ; for each list it is a list of
 (def %sql-type
   (fn (_ ts)
-    (let ((base (if (and (%sql-word? ts "STRUCT") (%sql-op? (rest ts) "("))
-                  (%sql-struct-type (rest (rest ts)))
-                  (%sql-type-plain ts))))
+    (let ((base (match
+                  ((not (%sql-op? (if (null? ts) () (rest ts)) "(")) (%sql-type-plain ts))
+                  ((%sql-word? ts "STRUCT") (%sql-struct-type (rest (rest ts))))
+                  ((%sql-word? ts "ENUM") (%sql-enum-type ts))
+                  (#t (%sql-type-plain ts)))))
       ((fn (self type after)
          (if (and (%sql-op? after "[") (%sql-op? (rest after) "]"))
            (self (list (list (lit list) (first type)) (Str8 append (List second type) "[]"))
@@ -445,7 +473,7 @@
       (match
         ((%sql-kw? ts "CASE") (%sql-case after))
         ((not (eq? (first (first ts)) (lit id))) ())
-        ((and (not (null? after)) (eq? (first (first after)) (lit str)) (%sql-type-word? text))
+        ((and (not (null? after)) (eq? (first (first after)) (lit str)))
           (%sql-typed-string ts))
         ((and (%sql-word? ts "TIMESTAMP") (not (null? (%sql-after after (list "WITH" "TIME" "ZONE")))))
           (%sql-zoned-string ts))
@@ -1454,7 +1482,8 @@
           (pair (%sql-select-node (first is) (first from) (first tail))
                 (rest tail)))))))
 
-; A column of CREATE TABLE: its name and its type
+; A column of CREATE TABLE: its name, its type, and the names of the types
+; it was written with
 (def %sql-column
   (fn (_ ts)
     (let ((name (%sql-name ts)) (type (%sql-type (rest ts))))
@@ -1463,7 +1492,8 @@
           (error (Str8 str "Not implemented Error: "
                            (List second (first (rest type)))
                            " in a column definition"))))
-      (pair (list name (first (first type))) (rest type)))))
+      (pair (list name (first (first type)) (sql-type-uses (first (first type))))
+            (rest type)))))
 
 ; A list READ reads, in parentheses
 (def %sql-parenthesized
@@ -1474,11 +1504,39 @@
           (%sql-near (rest l))))
       (%sql-near ts))))
 
-; CREATE [OR REPLACE] TABLE [IF NOT EXISTS] name (columns)
+; What CREATE TYPE makes of TS after AS: a type, or an ENUM of the values
+; of a select statement, as (enum-query QUERY)
+(def %sql-type-definition
+  (fn (_ ts)
+    (if (and (%sql-word? ts "ENUM") (%sql-op? (rest ts) "(") (%sql-query? (rest (rest ts))))
+      (let ((query (%sql-closed-query (rest (rest ts)))))
+        (pair (list (lit enum-query) (first query)) (rest query)))
+      (let ((type (%sql-type ts)))
+        (pair (first (first type)) (rest type))))))
+
+; CREATE [OR REPLACE] TYPE [IF NOT EXISTS] name AS type, TS after TYPE, as
+; (create-type NAME DEFINITION REPLACE GUARDED USES)
+(def %sql-create-type
+  (fn (_ ts replace)
+    (let ((guarded (%sql-after ts (list "IF" "NOT" "EXISTS"))))
+      (let ((at (if (null? guarded) ts (first guarded))))
+        (let ((name (%sql-name at)))
+          (when (and replace (not (null? guarded)))
+            (error "Parser Error: Cannot specify both OR REPLACE and IF NOT EXISTS within single create statement"))
+          (when (%sql-type-word? name)
+            (error (Str8 append "Catalog Error: Type with name \"" name "\" already exists!")))
+          (unless (%sql-kw? (rest at) "AS") (%sql-near (rest at)))
+          (let ((made (%sql-type-definition (rest (rest at)))))
+            (pair (list (lit create-type) name (first made) replace (not (null? guarded))
+                        (sql-type-uses (first made)))
+                  (rest made))))))))
+
+; CREATE TYPE, or CREATE [OR REPLACE] TABLE [IF NOT EXISTS] name (columns)
 (def %sql-create
   (fn (_ ts)
     (let ((replace (%sql-after ts (list "OR" "REPLACE"))))
       (let ((after (if (null? replace) ts (first replace))))
+       (if (%sql-word? after "TYPE") (%sql-create-type (rest after) (not (null? replace)))
         (if (%sql-kw? after "TABLE")
           (let ((guarded (%sql-after (rest after) (list "IF" "NOT" "EXISTS"))))
             (let ((at (if (null? guarded) (rest after) (first guarded))))
@@ -1488,7 +1546,7 @@
                 (pair (list (lit create) (%sql-name at) (first columns)
                             (not (null? replace)) (not (null? guarded)))
                       (rest columns)))))
-          (%sql-near after))))))
+          (%sql-near after)))))))
 
 (def %sql-name-read
   (fn (_ ts) (pair (%sql-name ts) (rest ts))))
@@ -1513,13 +1571,14 @@
               (%sql-near (rest names))))))
       (%sql-near ts))))
 
-; DROP TABLE [IF EXISTS] name
+; DROP TABLE [IF EXISTS] name, or DROP TYPE
 (def %sql-drop
   (fn (_ ts)
-    (if (%sql-kw? ts "TABLE")
+    (if (or (%sql-kw? ts "TABLE") (%sql-word? ts "TYPE"))
       (let ((guarded (%sql-after (rest ts) (list "IF" "EXISTS"))))
         (let ((at (if (null? guarded) (rest ts) (first guarded))))
-          (pair (list (lit drop) (%sql-name at) (not (null? guarded)))
+          (pair (list (if (%sql-kw? ts "TABLE") (lit drop) (lit drop-type))
+                      (%sql-name at) (not (null? guarded)))
                 (rest at))))
       (%sql-near ts))))
 
@@ -1857,7 +1916,7 @@
   (fn (_ text)
     (let ((read (%sql-type (sql-tokenize (Str8 append text ")")))))
       (if (and (%sql-op? (rest read) ")") (null? (rest (rest read))))
-        (first (first read))
+        (sql-types-resolved (first (first read)))
         (%sql-near (rest read))))))
 
 (provide sql/parse sql-parse sql-parse-tokens sql-type-read)

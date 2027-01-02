@@ -27,7 +27,8 @@
 (import x/repl/ansi)
 (import x/tool/syntax)
 (import x/type/dict)
-(import sql/eval sql-value-text sql-type-heading sql-numeric-type? sql-null?)
+(import sql/eval sql-value-text sql-type-heading sql-numeric-type? sql-null?
+  sql-enum-type?)
 
 (def %sql-spaces (fn (_ n) (Str8 repeat n " ")))
 
@@ -207,6 +208,7 @@
     (match
       ((sql-numeric-type? t) (lit number))
       ((eq? t (lit boolean)) (lit constant))
+      ((sql-enum-type? t) (lit string))
       ((or (pair? t) (eq? t (lit null))) ())
       (#t (lit string)))))
 

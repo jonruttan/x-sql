@@ -75,8 +75,9 @@ Parser Error: syntax error at or near "2"
 ```
 ---
 ```output
-drop: A table gone.
+drop: A table or a type gone.
   DROP TABLE [IF EXISTS] name
+  DROP TYPE [IF EXISTS] name      while nothing is made with it
 For example:
   DROP TABLE IF EXISTS t;
 ```

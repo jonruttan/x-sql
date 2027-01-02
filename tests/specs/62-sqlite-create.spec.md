@@ -210,3 +210,30 @@ Invalid Error: Failed to execute query: use DROP VIEW to delete view big_spender
 ```
 ---
     16
+
+## types of one's own
+
+### a SQLite file holds none
+
+```x
+(sql "CREATE TYPE mood AS ENUM ('sad', 'ok')")
+```
+---
+```output
+Binder Error: SQLite databases do not support creating types
+```
+
+### a column of an ENUM is one of text in the file
+
+```x
+(sql "CREATE TABLE moods (m ENUM('sad', 'ok')); INSERT INTO moods VALUES ('ok'); SELECT m FROM moods")
+```
+---
+```output
+┌─────────┐
+│    m    │
+│ varchar │
+├─────────┤
+│ ok      │
+└─────────┘
+```

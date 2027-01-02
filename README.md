@@ -121,6 +121,14 @@ What is built:
   a column list; `UPDATE ... SET ... [WHERE]`; `DELETE FROM ... [WHERE]`;
   `DROP TABLE [IF EXISTS]`. A value is cast to its column's type as it
   goes in.
+- **Types of one's own.** `CREATE [OR REPLACE] TYPE [IF NOT EXISTS] name AS`
+  a type, or `ENUM ('small', 'large')`, or `ENUM (SELECT ...)`, whose
+  values are a column's; `DROP TYPE [IF EXISTS]`, which is refused while a
+  table or a type was made with it. Two values of an `ENUM` stand in the
+  order its values were written in; beside a text, or a value of another,
+  a value is its text. In a file it is its text too. `enum_range
+  enum_range_boundary enum_first enum_last enum_code` say what an `ENUM`
+  holds.
 - **Queries.** `SELECT [DISTINCT]` with `*` and `t.*`, table aliases
   that may name the columns too (`AS s(p, q)`),
   `WHERE`, `ORDER BY` with `ASC`, `DESC` and `NULLS FIRST` or `LAST`,

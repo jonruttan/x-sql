@@ -123,7 +123,11 @@
         (list "TIMESTAMPTZ" (lit timestamptz) ())
         (list "INTERVAL" (lit interval) "INTERVAL")))
 
-; The functions that answer one value for a group of rows
+; The types DuckDB has and x-sql does not, which are refused by name
+(def sql-types-unbuilt
+  (list "UUID" "GUID" "JSON" "MAP" "UNION" "BIT" "BITSTRING" "BIGNUM" "VARIANT"
+        "GEOMETRY" "TIMETZ" "TIME_NS" "TIMESTAMP_S" "TIMESTAMP_MS" "TIMESTAMP_NS"))
+
 ; DuckDB's keywords, every category of them, as duckdb_keywords() lists
 ; them in 2.0.0.  A struct's field named by one is in double quotes in the
 ; struct's type.
@@ -200,4 +204,5 @@
 
 (provide sql/words
   sql-lower sql-upper sql-same-name? sql-reserved sql-words sql-constants sql-ops sql-binary-ops sql-type-words
+  sql-types-unbuilt
   sql-aggregates sql-window-functions sql-file-functions sql-keywords)
