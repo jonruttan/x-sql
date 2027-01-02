@@ -115,3 +115,9 @@
 
 ; A result as it is shown, nothing for none
 (def sql-shown (fn (_ r) (if (null? r) "" (sql-render r))))
+
+; The row cut is decided by the output stream: a case pushes a terminal on it
+(import x/sys/pty)
+(import x/sys/stream)
+(import sql/render sql-max-rows)
+(import sql/repl sql-repl-print)

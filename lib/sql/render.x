@@ -26,6 +26,7 @@
 (import x/tui/width)
 (import x/repl/ansi)
 (import x/tool/syntax)
+(import x/sys/stream)
 (import x/type/dict)
 (import sql/eval sql-value-text sql-type-heading sql-numeric-type? sql-null?)
 
@@ -145,14 +146,14 @@
 (def %sql-render-held (Dict make))
 
 ; The most rows of a result that are shown: what .maxrows said, or
-; DuckDB's forty when the result goes to a terminal; nil, every row, when
+; DuckDB's forty when the output stream is a terminal; nil, every row, when
 ; it goes anywhere else, where a cut would lose what a file or a pipe is
 ; for
 (def sql-max-rows
   (fn (_)
     (match
       ((%sql-render-held has? (lit most)) (%sql-render-held get (lit most)))
-      ((Sys isatty 1) %sql-terminal-rows)
+      ((Sys isatty (Stream output-fd)) %sql-terminal-rows)
       (#t ()))))
 
 (def sql-max-rows!

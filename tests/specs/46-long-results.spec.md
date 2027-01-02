@@ -5,6 +5,25 @@ each case here says its own, and DuckDB was given the same `.maxrows`.
 
 Expected output is DuckDB 2.0.0's own, taken from `duckdb -no-agent -cmd '.maxrows N' -c`, unless a case says otherwise.
 
+## the most rows shown, with nothing said
+
+### forty when the output stream is a terminal, and every row when a file is pushed over it
+
+```x
+(let ((pty (Pty open)) (t (File temp "/tmp/x-spec-sql-")))
+  (let ((slave (File open (rest pty) (lit rdwr))))
+    (let ((answer (Stream with-fd slave
+                    (fn (_) (list (sql-max-rows)
+                                  (Stream with-fd (first t) (fn (_) (sql-max-rows))))))))
+      (File close slave)
+      (File close (first pty))
+      (File close (first t))
+      (File unlink (rest t))
+      answer)))
+```
+---
+    (40 ())
+
 ## a result cut
 
 ### a result longer than .maxrows is its first and last rows, dots between, and says how many it shows

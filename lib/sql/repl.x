@@ -34,7 +34,7 @@
 (import sql/exec sql-table-names sql-table-columns sql-attached sql-opened)
 (import sql/sqlite sql-sqlite-tables sql-sqlite-columns sql-sqlite-view)
 (import sql/eval sql-type-name)
-(import sql/render sql-max-rows!)
+(import sql/render sql-render sql-max-rows!)
 (import sql/number sql-decimal-read)
 (import sql/help sql-help-topics sql-help-topic sql-help-show sql-help-index
   sql-help-functions sql-help-function sql-help-function-show)
@@ -556,11 +556,23 @@
   (fn (_)
     (%sql-program-end (sql-program (%sql-descriptor-lines %sql-caller-input) #f))))
 
+; RESULT, the answer of a source run with no prompt, shown as the prompt
+; shows one: a result as its box, a server's answer, already text, as it is,
+; and nothing for none
+(def sql-repl-print
+  (fn (_ result)
+    (match
+      ((null? result) ())
+      ((str? result) (display result))
+      (#t (display (sql-render result))))
+    ()))
+
 (def sql-repl-register!
   (fn (_)
     (Lang register! "sql"
       (list (pair (lit %repl-prompt) "sql> ")
             (pair (lit %repl-prompt-more) "...> ")
+            (pair (lit %repl-print) sql-repl-print)
             (pair (lit %repl-paint) sql-paint)
             (pair (lit %repl-marks) sql-marks)
             (pair (lit %repl-complete) sql-complete)
@@ -587,4 +599,4 @@
 
 (provide sql/repl
   sql-eval-line sql-paint sql-marks sql-complete sql-leads?
-  sql-repl-register! sql-program sql-program-main sql-piped? sql-piped-main)
+  sql-repl-register! sql-repl-print sql-program sql-program-main sql-piped? sql-piped-main)
